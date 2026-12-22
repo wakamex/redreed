@@ -1,0 +1,17 @@
+[package]
+name = "redreed"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Says \"read\" right for text-to-speech: red or reed, from English grammar alone"
+license = "MIT"
+repository = "https://github.com/wakamex/redreed"
+readme = "README.md"
+keywords = ["tts", "homograph", "pronunciation", "speech"]
+categories = ["text-processing"]
+include = ["src/**/*.rs", "examples/**/*.rs", "tests/**/*", "README.md", "LICENSE"]
+
+[lib]
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[dependencies]
