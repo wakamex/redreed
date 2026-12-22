@@ -98,6 +98,18 @@ fn spans_start_or_end_with_read() {
 }
 
 #[test]
+fn places_hold_beside_longer_letters() {
+    assert_eq!(
+        redreed::respell("The agent’s tool read it; don’t read it."),
+        "The agent’s tool red it; don’t reed it."
+    );
+    assert_eq!(
+        redreed::respell("é_read and x_read_éread"),
+        "é_reed and x_read_éreed"
+    );
+}
+
+#[test]
 fn neighbouring_sentences_do_not_count() {
     let alone = "They read the logs.";
     for before in [

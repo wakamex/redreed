@@ -14,6 +14,8 @@
 
 mod ffi;
 
+use std::{collections::HashMap, ops::Range, sync::LazyLock};
+
 /// How a "read" is said.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sense {
@@ -35,90 +37,157 @@ pub struct Token {
 /// The text's tokens: words and numbers (letters and digits, joined by an apostrophe, hyphen, dot, slash or
 /// underscore as in "4-head" or "lib.rs", or by a comma between digits) and every other character but spaces on its own.
 pub fn tokens(text: &str) -> Vec<Token> {
-    let b: Vec<(usize, char)> = text.char_indices().collect();
-    let is = |k: usize, f: fn(char) -> bool| b.get(k).is_some_and(|&(_, c)| f(c));
-    let word: fn(char) -> bool = |c| c.is_alphanumeric() || c == '_';
-    let digit: fn(char) -> bool = |c| c.is_ascii_digit();
-    let (mut out, mut k) = (Vec::new(), 0);
-    while k < b.len() {
-        let start = k;
-        k += 1;
-        if is(start, char::is_whitespace) {
-            continue;
-        }
-        if is(start, word) {
-            while is(k, word)
-                || is(k, |c| matches!(c, '\'' | '’' | '-' | '.' | '/')) && is(k + 1, word)
-                || is(k, |c| c == ',') && is(k - 1, digit) && is(k + 1, digit)
-            {
-                k += 1;
-            }
-        }
-        let (start, end) = (b[start].0, b.get(k).map_or(text.len(), |&(i, _)| i));
-        let text = text[start..end].replace('’', "'");
-        out.push(Token { text, start, end });
-    }
-    out
+    let token = |at: Range<usize>| Token {
+        text: text[at.clone()].replace('’', "'"),
+        start: at.start,
+        end: at.end,
+    };
+    spans(text).map(token).collect()
 }
 
-// The closed classes, space-separated.
-const HAVE: &str = "have has had having haven't hasn't hadn't";
-const BE: &str =
-    "am is are was were be been being get gets got gotten getting isn't aren't wasn't weren't";
-/// What a base form follows: modals, do, to, let's and please.
-const BASE_BEFORE: &str = "to will would shall should can could may might must do does did don't doesn't didn't \
+fn in_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Where each of the text's tokens is, in bytes.
+fn spans(text: &str) -> impl Iterator<Item = Range<usize>> {
+    let digit = |c: char| c.is_ascii_digit();
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let start = at + text[at..].find(|c: char| !c.is_whitespace())?;
+        let first = text[start..].chars().next()?;
+        at = start + first.len_utf8();
+        let mut joined = in_word(first);
+        while joined {
+            at = text[at..]
+                .find(|c| !in_word(c))
+                .map_or(text.len(), |n| at + n);
+            let mut rest = text[at..].chars();
+            let (joint, next) = (rest.next().unwrap_or(' '), rest.next().unwrap_or(' '));
+            joined = matches!(joint, '\'' | '’' | '-' | '.' | '/') && in_word(next)
+                || joint == ',' && digit(next) && text[..at].ends_with(digit);
+            if joined {
+                at += joint.len_utf8();
+            }
+        }
+        Some(start..at)
+    })
+}
+
+/// The sentences of `text`, each up to a full stop, exclamation mark or question mark that is a token of its own.
+fn sentences(text: &str) -> impl Iterator<Item = Range<usize>> {
+    let inside = |k: usize| text[..k].ends_with(in_word) && text[k + 1..].starts_with(in_word); // lib.rs
+    let stop = move |&(k, b): &(usize, u8)| matches!(b, b'!' | b'?') || b == b'.' && !inside(k);
+    let stops = text.bytes().enumerate().filter(stop).map(|(k, _)| k + 1);
+    let mut from = 0;
+    stops
+        .chain([text.len()])
+        .map(move |to| std::mem::replace(&mut from, to)..to)
+}
+
+/// Defines each list of words as a class of its own bit, so that all the classes of a word are one number.
+macro_rules! classes {
+    ($($(#[$doc:meta])* $name:ident = $words:literal;)*) => {
+        #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+        enum Bit { $($name),* }
+        $($(#[$doc])* const $name: u64 = 1 << Bit::$name as u64;)*
+        const LISTS: &[(u64, &str)] = &[$(($name, $words)),*];
+    };
+}
+
+classes! {
+    HAVE = "have has had having haven't hasn't hadn't";
+    BE = "am is are was were be been being get gets got gotten getting isn't aren't wasn't weren't";
+    /// What a base form follows: modals, do, to, let's and please.
+    BASE_BEFORE = "to will would shall should can could may might must do does did don't doesn't didn't \
     won't wouldn't can't cannot couldn't shouldn't mustn't let's please";
-const CAUSATIVE: &str = "let lets letting make makes made making help helps helped helping";
-/// The same, or a participle: I saw it read the file; I saw it read from the file, or read and answered.
-const WITNESS: &str = "have has had having watch watched see saw seen hear heard";
-/// Verbs whose clause takes the base form: suggested that Merton read it.
-const MANDATIVE: &str = "suggest suggests suggested recommend recommends recommended insist insists insisted \
+    CAUSATIVE = "let lets letting make makes made making help helps helped helping";
+    /// The same, or a participle: I saw it read the file; I saw it read from the file, or read and answered.
+    WITNESS = "have has had having watch watched see saw seen hear heard";
+    /// Verbs whose clause takes the base form: suggested that Merton read it.
+    MANDATIVE = "suggest suggests suggested recommend recommends recommended insist insists insisted \
     demand demands demanded propose proposes proposed";
-/// What opens a noun phrase, with a possessive ('s) and a number.
-const DET: &str = "a an the this these those my your his her its our their every each another no some any one \
+    /// What opens a noun phrase, with a possessive ('s) and a number.
+    DET = "a an the this these those my your his her its our their every each another no some any one \
     two three four five six seven eight nine ten both few many several most";
-/// Those of them that count, and so can be the subject: both read it, each read a page.
-const QUANTITY: &str = "these those both few many several most all some two three four five six seven eight nine ten eleven twelve";
-/// What stands between a determiner and the noun and is no thing that reads: the best early read, a single read.
-const ATTRIBUTE: &str = "first second third last next best better early earlier later only more same own single daily nightly \
+    /// Those of them that count, and so can be the subject: both read it, each read a page.
+    QUANTITY = "these those both few many several most all some two three four five six seven eight nine ten eleven twelve";
+    /// What stands between a determiner and the noun and is no thing that reads: the best early read, a single read.
+    ATTRIBUTE = "first second third last next best better early earlier later only more same own single daily nightly \
     hourly weekly monthly yearly";
-const PRONOUN: &str = "i you we they";
-const ONE: &str = "he she it everyone someone anyone nobody everything something anything nothing";
-const OBJECT: &str = "me us him her them it you";
-const RELATIVE: &str = "who which that what";
-const QUESTION: &str = "what which who whose how why when where";
-const SUBORDINATE: &str = "if until unless while when whenever before after as because since so though although \
+    PRONOUN = "i you we they";
+    ONE = "he she it everyone someone anyone nobody everything something anything nothing";
+    OBJECT = "me us him her them it you";
+    RELATIVE = "who which that what";
+    QUESTION = "what which who whose how why when where";
+    SUBORDINATE = "if until unless while when whenever before after as because since so though although \
     how why where whether once than";
-/// Conditions and habits, which put I, you, we, they or a plural in the present.
-const UNREAL: &str = "before if until unless while when whenever once as how way";
-const PREPOSITION: &str = "of on at in for with over under to before after during between against without within \
+    /// Conditions and habits, which put I, you, we, they or a plural in the present.
+    UNREAL = "before if until unless while when whenever once as how way";
+    PREPOSITION = "of on at in for with over under to before after during between against without within \
     from by off into out onto via across through as like per than about beside among past beyond";
-/// Prepositions and particles that follow the verb or participle, not the noun: read from, read by, read back.
-const VERB_NEXT: &str =
-    "from by off into out onto via past as like back aloud alone up through straight well better";
-const ADVERB: &str = "also just only even still always often never ever not now then again already almost first \
+    /// Prepositions and particles that follow the verb or participle, not the noun: read from, read by, read back.
+    VERB_NEXT = "from by off into out onto via past as like back aloud alone up through straight well better";
+    ADVERB = "also just only even still always often never ever not now then again already almost first \
     last once really actually simply all both each later earlier soon somehow sometimes usually generally rarely \
     seldom well best better more much too very yet quite longer therefore thus hence instead";
-const CONJUNCTION: &str = "and or but and/or";
-const PRESENT: &str =
-    "am is are do does don't doesn't isn't aren't has have can can't will won't may";
-const FINITE: &str = "is are was were has have had does do did will would can could should must may might isn't \
+    CONJUNCTION = "and or but and/or";
+    PRESENT = "am is are do does don't doesn't isn't aren't has have can can't will won't may";
+    FINITE = "is are was were has have had does do did will would can could should must may might isn't \
     aren't wasn't weren't doesn't don't didn't won't can't couldn't wouldn't";
-const PAST_TIME: &str = "yesterday ago previously earlier originally";
-const PRESENT_TIME: &str =
-    "currently usually always often sometimes rarely seldom whenever nowadays longer";
-/// After "last" or "every", these make a time, not a thing: last week, every day.
-const PERIOD: &str =
-    "time day night week month year hour minute second morning evening session round run turn";
-const MONTH: &str = "january february march april may june july august september october november december jan feb mar \
+    PAST_TIME = "yesterday ago previously earlier originally";
+    PRESENT_TIME = "currently usually always often sometimes rarely seldom whenever nowadays longer";
+    /// After "last" or "every", these make a time, not a thing: last week, every day.
+    PERIOD = "time day night week month year hour minute second morning evening session round run turn";
+    MONTH = "january february march april may june july august september october november december jan feb mar \
     apr jun jul aug sep sept oct nov dec monday tuesday wednesday thursday friday saturday sunday";
-const PLURAL: &str = "people men women children folks rest others menus gpus cpus apis";
-/// Verbs whose past is spelled as the base, so that they say nothing of the tense.
-const UNCHANGED: &str = "put set cut let hit shut quit split cost reset output input read";
-/// Prefixes that leave "read" a verb (re-read) or make an adjective of its participle (well-read).
-const VERB_PREFIX: &str = "re pre proof sight speed double cross under over mis lip";
-const PARTICIPLE_PREFIX: &str =
-    "well much little best most least un just already newly never hand human machine";
+    PLURAL = "people men women children folks rest others menus gpus cpus apis";
+    /// Verbs whose past is spelled as the base, so that they say nothing of the tense.
+    UNCHANGED = "put set cut let hit shut quit split cost reset output input read";
+    /// Prefixes that leave "read" a verb (re-read) or make an adjective of its participle (well-read).
+    VERB_PREFIX = "re pre proof sight speed double cross under over mis lip";
+    PARTICIPLE_PREFIX = "well much little best most least un just already newly never hand human machine";
+    /// What can be read besides a noun phrase: read that he left, read everything.
+    CONTENT = "that how why whether where all zero everything nothing something anything";
+    /// Pasts that are verbs whatever comes before them.
+    PAST_AUXILIARY = "was were had wasn't weren't hadn't did didn't";
+    /// What a clause can describe besides an ordinary noun: all we read.
+    DESCRIBED = "one all everything anything nothing";
+    /// Prepositions that hang one noun on another: the notes on the page, two of them.
+    OF = "of in on from for with at";
+    /// Determiners of one thing: a cache read, another read.
+    SINGLE = "a an one this each every another";
+    /// Auxiliaries of one person or thing.
+    SINGULAR = "is was has does isn't wasn't doesn't";
+    /// After I'd, these make it "I had": I'd already read it.
+    ALREADY = "already just only previously";
+    /// Adverbs that go with the participle: two already read files, the most read book.
+    DEGREE = "already just never most least";
+    /// What stands before a participle that has no object: seen but not read, once read.
+    UNDONE = "not never already just yet once";
+    /// What can follow "read" and is no object: read so far, read again, read aloud.
+    TRAILING = "straight again later earlier so far aloud back";
+    /// After these 's is "is"; after others it is a possessive.
+    WITH_IS = "it that what where there he she who here how";
+    /// Words in -ed that are not past.
+    NOT_PAST = "speed embed exceed proceed succeed indeed";
+    COMMA = ",";
+    ENDS = ". ; : ! ? ( ) [ ] | \" “ ” – — - * • /";
+    QUOTE = "\" “ ” '";
+    // Classes told from the form of a word or from the irregular verbs, in Word::new; PAST has these besides.
+    PAST = "was were had wasn't weren't hadn't didn't";
+    BASE = "";
+    THIRD = "";
+    OPEN = "";
+    NUMBER = "";
+    CAPITAL = "";
+    SHOUTED = "";
+}
+
+/// The closed classes. An ordinary word is in none of them and no adverb: OPEN.
+#[rustfmt::skip]
+const CLOSED: u64 = HAVE | BE | BASE_BEFORE | DET | PRONOUN | ONE | OBJECT | RELATIVE | SUBORDINATE | PREPOSITION
+    | CONJUNCTION | FINITE;
 
 /// Irregular verbs whose past is spelled apart from the base: base, past, participle.
 const IRREGULAR: &str = "awake awoke awoken,become became become,begin began begun,bend bent bent,\
@@ -137,92 +206,134 @@ const IRREGULAR: &str = "awake awoke awoken,become became become,begin began beg
     teach taught taught,tear tore torn,tell told told,think thought thought,throw threw thrown,\
     undergo underwent undergone,understand understood understood,undertake undertook undertaken,uphold upheld upheld,wake woke woken,wear wore worn,weave wove woven,weep wept wept,win won won,withdraw withdrew withdrawn,withhold withheld withheld,write wrote written";
 
-fn is(list: &str, w: &str) -> bool {
-    !w.is_empty() && list.split_ascii_whitespace().any(|x| x == w)
-}
+/// The classes of every listed word.
+static WORDS: LazyLock<HashMap<&str, u64>> = LazyLock::new(|| {
+    let mut words = HashMap::new();
+    for (class, list) in LISTS {
+        for word in list.split_ascii_whitespace() {
+            *words.entry(word).or_default() |= class;
+        }
+    }
+    for verb in IRREGULAR.split(',') {
+        for (form, class) in verb.split_ascii_whitespace().zip([BASE, PAST, PAST]) {
+            let classes: &mut u64 = words.entry(form).or_default();
+            if *classes & (BASE | PAST) == 0 {
+                *classes |= class; // (run is the base, not the participle)
+            }
+        }
+    }
+    words
+});
 
-/// Which form of an irregular verb `w` is: 0 the base, 1 the past, 2 the participle.
-fn irregular(w: &str) -> Option<usize> {
-    let verb = |v: &str| v.split_ascii_whitespace().position(|f| f == w);
-    IRREGULAR.split(',').find_map(verb)
-}
-
-fn past(w: &str) -> bool {
-    let regular = w.ends_with("ed") && w.len() > 4;
-    regular
-        && !is(
-            "need seed feed speed embed exceed proceed succeed indeed",
-            w,
-        )
-        || matches!(irregular(w), Some(1 | 2))
-        || is("was were had wasn't weren't hadn't didn't", w)
-}
-
-/// A verb in the present with -s, where its spelling is sure: gives, takes.
-fn third_person(w: &str) -> bool {
-    let base = |b: &str| irregular(b) == Some(0);
-    w.strip_suffix('s')
-        .is_some_and(|b| base(b) || b.strip_suffix('e').is_some_and(base))
-}
-
-fn ends(w: &str) -> bool {
-    is(". ; : ! ? ( ) [ ] | \" “ ” – — - * • /", w)
-}
-
-fn quote(w: &str) -> bool {
-    is("\" “ ” '", w)
-}
-
-/// 40, 2,000, 1.5, 24h, 3rd; not a name that starts with a digit, such as 4f2a9c.
-fn number(w: &str) -> bool {
-    let letters = w.chars().filter(|c| c.is_alphabetic()).count();
-    w.starts_with(|c: char| c.is_ascii_digit()) && letters < 3
+/// The classes `w` is listed in.
+fn listed(w: &str) -> u64 {
+    WORDS.get(w).copied().unwrap_or(0)
 }
 
 /// A word as the auxiliary its contraction holds: I'll as will, we've as have, it's as is.
-fn norm(w: &str) -> String {
-    let w = w.to_lowercase();
-    let of = |stem: &str| is("it that what where there he she who here how", stem);
+fn expand(w: &str) -> &str {
     match w.rsplit_once('\'') {
-        Some((_, "ll")) => "will".into(),
-        Some((_, "ve")) => "have".into(),
-        Some((_, "re" | "m")) => "are".into(),
-        Some((stem, "s")) if of(stem) => "is".into(),
-        Some((stem, "d")) if is(PRONOUN, stem) || is(ONE, stem) => "would".into(),
+        Some((_, "ll")) => "will",
+        Some((_, "ve")) => "have",
+        Some((_, "re" | "m")) => "are",
+        Some((stem, "s")) if listed(stem) & WITH_IS != 0 => "is",
+        Some((stem, "d")) if listed(stem) & (PRONOUN | ONE) != 0 => "would",
         _ => w,
     }
 }
 
-struct Sentence<'a> {
-    raw: &'a [String],
-    low: Vec<String>,
+/// A word of the sentence: as written but in lower case, the same with a contraction expanded, and its classes.
+#[derive(Clone, Copy, Default)]
+struct Word<'a> {
+    written: &'a str,
+    text: &'a str,
+    classes: u64,
 }
 
-impl Sentence<'_> {
-    fn new(raw: &[String]) -> Sentence<'_> {
-        let low = raw.iter().map(|t| norm(t)).collect();
-        Sentence { raw, low }
+impl<'a> Word<'a> {
+    fn new(raw: &str, written: &'a str) -> Self {
+        let w = expand(written);
+        let known = listed(w);
+        let ends = |e: &[&str]| e.iter().any(|e| w.ends_with(e));
+        let base = |w: &str| listed(w) & BASE != 0;
+        let adverb = w.ends_with("ly") && w.len() > 4;
+        let open =
+            w.starts_with(char::is_alphanumeric) && !adverb && known & (ADVERB | CLOSED) == 0;
+        let past = w.ends_with("ed") && w.len() > 4 && known & NOT_PAST == 0;
+        let plural = w.ends_with('s') && w.len() > 2 && !ends(&["ss", "us", "is", "'s"]);
+        // Gives, takes: a verb in the present, where its spelling is sure.
+        let third = w
+            .strip_suffix('s')
+            .is_some_and(|b| base(b) || b.strip_suffix('e').is_some_and(base));
+        // 40, 2,000, 1.5, 24h, 3rd; not a name that starts with a digit, such as 4f2a9c.
+        let number = w.starts_with(|c: char| c.is_ascii_digit())
+            && w.chars().filter(|c| c.is_alphabetic()).count() < 3;
+        let told = [
+            (ADVERB, adverb),
+            (OPEN, open),
+            (PAST, past),
+            (PLURAL, open && plural),
+            (THIRD, third),
+            (NUMBER, number),
+            (DET, ends(&["'s", "s'"])),
+            (CAPITAL, raw.starts_with(char::is_uppercase)),
+            (SHOUTED, raw == "READ"),
+        ];
+        let told = told.iter().map(|&(class, is)| if is { class } else { 0 });
+        Word {
+            written,
+            text: w,
+            classes: told.fold(known, |all, class| all | class),
+        }
     }
 
-    /// The word at `k`, or "" outside the sentence.
-    fn w(&self, k: usize) -> &str {
-        self.low.get(k).map_or("", |w| w)
+    /// Whether it is in any of `classes`.
+    fn is(self, classes: u64) -> bool {
+        self.classes & classes != 0
+    }
+}
+
+impl PartialEq<&str> for Word<'_> {
+    fn eq(&self, w: &&str) -> bool {
+        self.text == *w
+    }
+}
+
+struct Sentence<'a> {
+    words: Vec<Word<'a>>,
+}
+
+impl<'a> Sentence<'a> {
+    /// Of words as written and in lower case.
+    fn new(words: impl Iterator<Item = (&'a str, &'a str)>) -> Self {
+        let words = words.map(|(raw, low)| Word::new(raw, low)).collect();
+        Sentence { words }
     }
 
-    /// The word `n` places before `k`, or "".
-    fn left(&self, k: usize, n: usize) -> &str {
-        k.checked_sub(n).map_or("", |j| self.w(j))
+    /// The word at `k`, or none outside the sentence.
+    fn w(&self, k: usize) -> Word<'a> {
+        self.words.get(k).copied().unwrap_or_default()
+    }
+
+    /// The word `n` places before `k`, or none.
+    fn left(&self, k: usize, n: usize) -> Word<'a> {
+        k.checked_sub(n).map(|j| self.w(j)).unwrap_or_default()
+    }
+
+    /// Whether the word at `k` is in any of `classes`.
+    fn is(&self, k: usize, classes: u64) -> bool {
+        self.w(k).is(classes)
     }
 
     /// Whether a clause starts at `k`.
     fn starts(&self, k: usize) -> bool {
         let before = self.left(k, 1);
-        before.is_empty() || ends(before) || before == ","
+        before == "" || before.is(ENDS | COMMA)
     }
 
     /// Whether the sentence breaks off at `k`: a colon, a bracket, a table's bar, but not a quotation mark.
     fn stops(&self, k: usize) -> bool {
-        ends(self.w(k)) && !quote(self.w(k))
+        self.is(k, ENDS) && !self.is(k, QUOTE)
     }
 
     /// The first word of the part `k` is in, and the end of it, where `cut` tells what parts them.
@@ -231,120 +342,69 @@ impl Sentence<'_> {
     }
 
     fn to(&self, k: usize, cut: impl Fn(usize) -> bool) -> usize {
-        let all = self.low.len();
+        let all = self.words.len();
         (k + 1..all).find(|&j| cut(j)).unwrap_or(all)
     }
 
     /// Whether `k` parts two clauses.
     fn edge(&self, k: usize) -> bool {
-        let w = self.w(k);
-        ends(w) || w == "," || is(CONJUNCTION, w) || is(SUBORDINATE, w) || is(RELATIVE, w)
-    }
-
-    fn capital(&self, k: usize) -> bool {
-        self.raw
-            .get(k)
-            .is_some_and(|t| t.starts_with(char::is_uppercase))
+        self.is(k, ENDS | COMMA | CONJUNCTION | SUBORDINATE | RELATIVE)
     }
 
     /// A capital that is not just the start of a sentence.
     fn name(&self, k: usize) -> bool {
-        self.capital(k) && k > 0 && !ends(self.w(k - 1))
+        self.is(k, CAPITAL) && k > 0 && !self.is(k - 1, ENDS)
     }
 
     fn adverb(&self, k: usize) -> bool {
-        let w = self.w(k);
-        is(ADVERB, w) || w.ends_with("ly") && w.len() > 4 || w == "no" && self.w(k + 1) == "longer"
-    }
-
-    /// A plural noun: files, people.
-    fn plural(&self, k: usize) -> bool {
-        let w = self.w(k);
-        let ending = w.ends_with('s') && !["ss", "us", "is", "'s"].iter().any(|e| w.ends_with(e));
-        is(PLURAL, w) || w.len() > 2 && self.open(k) && ending
+        self.is(k, ADVERB) || self.w(k) == "no" && self.w(k + 1) == "longer"
     }
 
     /// A count of things: both, 40; but not the number of one, as in "page 40".
     fn quantity(&self, k: usize) -> bool {
-        is(QUANTITY, self.w(k)) || number(self.w(k)) && !(k > 0 && self.open(k - 1))
-    }
-
-    /// An ordinary word: in no closed class.
-    fn open(&self, k: usize) -> bool {
-        let w = self.w(k);
-        let closed = [
-            HAVE,
-            BE,
-            BASE_BEFORE,
-            DET,
-            PRONOUN,
-            ONE,
-            OBJECT,
-            RELATIVE,
-            SUBORDINATE,
-            PREPOSITION,
-            CONJUNCTION,
-            FINITE,
-        ];
-        w.starts_with(char::is_alphanumeric) && !self.adverb(k) && !closed.iter().any(|c| is(c, w))
-    }
-
-    fn determiner(&self, k: usize) -> bool {
-        let w = self.w(k);
-        is(DET, w) || w.ends_with("'s") || w.ends_with("s'")
+        self.is(k, QUANTITY) || self.is(k, NUMBER) && !(k > 0 && self.is(k - 1, OPEN))
     }
 
     /// Whether what starts at `k` can be what is read: the file, it, what he said, 40 lines, "yes".
     fn object(&self, k: usize) -> bool {
         let (w, next) = (self.w(k), self.w(k + 1));
         let verb = if self.adverb(k + 1) { k + 2 } else { k + 1 };
-        let relative = self.verb(verb) || self.plural(verb) && !is(FINITE, self.w(verb + 1)); // that misses
-        if is("every each", w) && (number(next) || is(PERIOD, next)) || w == "that" && relative {
+        let relative =
+            self.is(verb, FINITE | THIRD) || self.is(verb, PLURAL) && !self.is(verb + 1, FINITE); // that misses
+        if matches!(w.text, "every" | "each") && next.is(NUMBER | PERIOD) || w == "that" && relative
+        {
             return false; // one read every second, a read that has its problems
         }
-        self.determiner(k)
-            || is(OBJECT, w)
-            || is(
-                "that how why whether where all zero everything nothing something anything",
-                w,
-            )
-            || number(w)
-            || is("about over under", w) && number(next)
-            || quote(w)
-            || self.capital(k) && !is("i", w)
-            || w.contains(|c: char| c.is_ascii_digit() || "./_".contains(c)) && w.len() > 1 // a name: read v2, read lib.rs
-    }
-
-    /// A word that can only be a verb in the present, or an auxiliary.
-    fn verb(&self, k: usize) -> bool {
-        is(FINITE, self.w(k)) || third_person(self.w(k))
+        w.is(DET | OBJECT | CONTENT | NUMBER | QUOTE)
+            || matches!(w.text, "about" | "over" | "under") && next.is(NUMBER)
+            || w.is(CAPITAL) && w != "i"
+            || w.text
+                .contains(|c: char| c.is_ascii_digit() || "./_".contains(c))
+                && w.text.len() > 1 // a name: read v2, read lib.rs
     }
 
     /// A past form used as a verb: after its subject, or joined to one, but not before the noun it describes.
     fn past_verb(&self, k: usize) -> bool {
         let before = self.left(k, 1);
         // Read annotated files; with a cable connected.
-        if before == "read" || k > 0 && is("with without", self.left(self.phrase(k - 1), 1)) {
+        if before == "read"
+            || k > 0 && matches!(self.left(self.phrase(k - 1), 1).text, "with" | "without")
+        {
             return false;
         }
-        let subject = is(PRONOUN, before)
-            || is(ONE, before)
-            || is(RELATIVE, before)
-            || is(CONJUNCTION, before)
+        let subject = before.is(PRONOUN | ONE | RELATIVE | CONJUNCTION)
             || k > 0
-                && (self.open(k - 1) && !past(before) && !self.quantity(k - 1)
+                && (self.is(k - 1, OPEN) && !before.is(PAST) && !self.quantity(k - 1)
                     || self.adverb(k - 1));
-        past(self.w(k))
-            && (subject || is("was were had wasn't weren't hadn't did didn't", self.w(k)))
+        self.is(k, PAST) && (subject || self.is(k, PAST_AUXILIARY))
     }
 
     /// The first word of the noun phrase that ends at `k`: its determiner, or its first ordinary word.
     fn phrase(&self, k: usize) -> usize {
         let mut q = k;
         while q > 0
-            && !self.determiner(q)
-            && !is(PRONOUN, self.w(q))
-            && (self.open(q - 1) || self.determiner(q - 1) || self.adverb(q - 1))
+            && !self.is(q, DET | PRONOUN)
+            && (self.is(q - 1, OPEN | DET) || self.adverb(q - 1))
         {
             q -= 1;
         }
@@ -354,26 +414,22 @@ impl Sentence<'_> {
     /// Whether it is read out loud: my father read to me, the judges read out the names.
     fn read_out(&self, i: usize) -> bool {
         let (next, then) = (self.w(i + 1), self.w(i + 2));
-        next == "to" && (is(OBJECT, then) || then == "each") || next == "out" && self.object(i + 2)
+        next == "to" && (then.is(OBJECT) || then == "each") || next == "out" && self.object(i + 2)
     }
 
     /// Whether the clause has an auxiliary after `i`.
     fn verb_after(&self, i: usize) -> bool {
-        (i + 1..self.to(i, |j| self.edge(j))).any(|j| is(FINITE, self.w(j)))
+        (i + 1..self.to(i, |j| self.edge(j))).any(|j| self.is(j, FINITE))
     }
 
     /// Whether the subject at `k` opens a clause that describes a noun: the book we read, the letters the teachers read.
     fn describes(&self, k: usize) -> bool {
         let start = self.phrase(k);
         let near = |q: usize| {
-            (is(RELATIVE, self.w(q)) || is(SUBORDINATE, self.w(q)))
-                && !(self.w(q) == "that" && self.starts(q))
+            self.is(q, RELATIVE | SUBORDINATE) && !(self.w(q) == "that" && self.starts(q))
         };
-        let noun = |q: usize| {
-            self.open(q) && irregular(self.w(q)) != Some(0)
-                || is("one all everything anything nothing", self.w(q))
-        };
-        (is(PRONOUN, self.w(k)) || self.determiner(start)) && start > 0 && noun(start - 1)
+        let noun = |q: usize| self.is(q, OPEN) && !self.is(q, BASE) || self.is(q, DESCRIBED);
+        (self.is(k, PRONOUN) || self.is(start, DET)) && start > 0 && noun(start - 1)
             || start > 0 && near(start - 1)
     }
 
@@ -389,24 +445,21 @@ impl Sentence<'_> {
     fn compound(&self, i: usize) -> Option<Sense> {
         let w = self.w(i);
         if w != "read" {
-            let (prefix, joint) = w
-                .strip_suffix("read")
-                .map_or(("", ""), |p| p.split_at(p.len().max(1) - 1));
-            if joint == "-" && is(VERB_PREFIX, prefix) {
-                return None;
-            }
-            let participle =
-                is(PARTICIPLE_PREFIX, prefix) || prefix.ends_with("ly") || past(prefix);
-            return Some(
-                if joint == "-" && participle || joint == "/" && past(prefix) {
-                    Red
-                } else {
-                    Reed
-                },
-            );
+            let joined = |by: &str| {
+                let prefix = w.text.strip_suffix("read")?.strip_suffix(by)?;
+                Some(Word::new(prefix, prefix))
+            };
+            return match (joined("-"), joined("/")) {
+                (Some(p), _) if p.is(VERB_PREFIX) => None,
+                (Some(p), _) if p.is(PARTICIPLE_PREFIX | PAST) || p.text.ends_with("ly") => {
+                    Some(Red)
+                }
+                (_, Some(p)) if p.is(PAST) => Some(Red),
+                _ => Some(Reed),
+            };
         }
-        let quoted = quote(self.left(i, 1)) && quote(self.w(i + 1));
-        let title = self.capital(i) && !self.starts(i) || self.raw[i] == "READ";
+        let quoted = self.left(i, 1).is(QUOTE) && self.is(i + 1, QUOTE);
+        let title = self.is(i, CAPITAL) && !self.starts(i) || self.is(i, SHOUTED);
         (quoted || title).then_some(Reed)
     }
 
@@ -420,66 +473,62 @@ impl Sentence<'_> {
         let k = self.before(i)?;
         let p = self.w(k);
         // I'd already read, what I'd read: had, not would.
-        let had = self.raw[k].to_lowercase().ends_with("'d")
-            && (is("already just only previously", self.left(i, 1))
-                || is("what that which", self.left(k, 1))
-                || k > 0 && self.open(k - 1) && self.raw[k].to_lowercase() != "you'd");
-        if is(BASE_BEFORE, p) && !had || is("rather why", p) {
+        let had = p.written.ends_with("'d")
+            && (self.left(i, 1).is(ALREADY)
+                || matches!(self.left(k, 1).text, "what" | "that" | "which")
+                || k > 0 && self.is(k - 1, OPEN) && p.written != "you'd");
+        if p.is(BASE_BEFORE) && !had || matches!(p.text, "rather" | "why") {
             return Some(Reed);
         }
-        if is(HAVE, p) || is(BE, p) || had {
+        if p.is(HAVE | BE) || had {
             return Some(if self.w(i + 1) == "access" { Reed } else { Red });
         }
         // Its subject between the auxiliary and it: did the agent read it, have you read it, let it read.
-        let pronoun = is(PRONOUN, p) || is(ONE, p);
+        let pronoun = p.is(PRONOUN | ONE);
         // It marks the chat read; a chat marked read.
         let marked = |q: usize| {
-            is("mark marks marked marking", self.w(q)) && !self.determiner(k) && !self.open(i + 1)
+            matches!(self.w(q).text, "mark" | "marks" | "marked" | "marking")
+                && !self.is(k, DET)
+                && !self.is(i + 1, OPEN)
         };
         if marked(k) {
             return Some(Red);
         }
         for q in (k.saturating_sub(9)..k).rev() {
             let (w, before) = (self.w(q), self.left(q, 1));
-            let noun = self.determiner(q + 1)
-                || self.capital(q + 1)
-                || self.plural(q + 1)
-                || self.w(q + 1).starts_with("any")
+            let noun = self.is(q + 1, DET | CAPITAL | PLURAL)
+                || self.w(q + 1).text.starts_with("any")
                 || pronoun;
             // Did the agent read it; which files did the agent read?
-            let front = self.starts(q) || is(QUESTION, before) || is("and but so", before);
-            let asks = front || is(QUESTION, self.w(self.from(q, |j| self.stops(j))));
-            if is(BASE_BEFORE, w) && w != "to" && (noun && asks || pronoun && q + 1 == k) {
+            let front = self.starts(q)
+                || before.is(QUESTION)
+                || matches!(before.text, "and" | "but" | "so");
+            let asks = front || self.is(self.from(q, |j| self.stops(j)), QUESTION);
+            if w.is(BASE_BEFORE) && w != "to" && (noun && asks || pronoun && q + 1 == k) {
                 return Some(Reed);
             }
             // Have you read it; has the agent read it? But: have the agent read it.
-            let mark = self.raw.last().is_some_and(|t| t == "?");
+            let mark = self.words.last().is_some_and(|w| *w == "?");
             let question = noun && (front && w != "have" || asks && mark);
-            if is(HAVE, w) && (q + 1 == k && pronoun && (front || p != "it") || question) {
+            if w.is(HAVE) && (q + 1 == k && pronoun && (front || p != "it") || question) {
                 return Some(Red);
             }
-            let object =
-                !self.adverb(q + 1) && !past(self.w(q + 1)) && !is(PREPOSITION, self.w(q + 1));
-            let subject = self.open(k) || is(OBJECT, p) || is(ONE, p) && !is("he she", p);
+            let object = !self.adverb(q + 1) && !self.is(q + 1, PAST | PREPOSITION);
+            let subject = p.is(OPEN | OBJECT) || p.is(ONE) && !matches!(p.text, "he" | "she");
             if marked(q) {
                 return Some(Red);
             }
             // He suggested Merton read it, but: the reply suggests the class read it.
-            let person = q > 0 && self.capital(q - 1) || is(PRONOUN, before) || is(ONE, before);
-            let asked = is(MANDATIVE, w) && (person || !w.starts_with("suggest"));
-            let sees = is(WITNESS, w);
-            if (sees || is(CAUSATIVE, w)) && q + 6 > k && object && subject || asked {
+            let person = q > 0 && self.is(q - 1, CAPITAL) || before.is(PRONOUN | ONE);
+            let asked = w.is(MANDATIVE) && (person || !w.text.starts_with("suggest"));
+            let sees = w.is(WITNESS);
+            if (sees || w.is(CAUSATIVE)) && q + 6 > k && object && subject || asked {
                 let next = self.w(i + 1);
-                let done = is("from by", next) || is(CONJUNCTION, next) && past(self.w(i + 2));
+                let done = matches!(next.text, "from" | "by")
+                    || next.is(CONJUNCTION) && self.is(i + 2, PAST);
                 return Some(if sees && done { Red } else { Reed });
             }
-            if ends(w)
-                || w == ","
-                || is(RELATIVE, w)
-                || is(FINITE, w)
-                || is(SUBORDINATE, w)
-                || self.past_verb(q)
-                || pronoun
+            if w.is(ENDS | COMMA | RELATIVE | FINITE | SUBORDINATE) || self.past_verb(q) || pronoun
             {
                 break;
             }
@@ -495,97 +544,89 @@ impl Sentence<'_> {
         }
         let p = i.checked_sub(1)?;
         let object = self.object(i + 1);
-        let bare = self.open(i + 1) && !is(VERB_NEXT, next);
-        let closed = next.is_empty() || ends(next) || next == ",";
+        let bare = self.is(i + 1, OPEN) && !next.is(VERB_NEXT);
+        let closed = next == "" || next.is(ENDS | COMMA);
         // The word before "read" and what describes it: the last read, the best early read, on first read.
-        let q = (0..=p)
-            .rev()
-            .find(|&q| !is(ATTRIBUTE, self.w(q)))
-            .unwrap_or(0);
+        let q = (0..=p).rev().find(|&q| !self.is(q, ATTRIBUTE)).unwrap_or(0);
         let w = self.w(q);
-        if is(CONJUNCTION, next) && past(self.w(i + 2)) && !self.determiner(p) {
+        if next.is(CONJUNCTION) && self.is(i + 2, PAST) && !self.is(p, DET) {
             return None; // facts read and recorded, what a kernel read or wrote
         }
-        let degree = is("already just never most least", self.w(p))
-            || self.w(p).ends_with("ly") && !is(ATTRIBUTE, self.w(p));
-        if degree && bare && p > 0 && (self.determiner(p - 1) || number(self.w(p - 1))) {
+        let degree = self.is(p, DEGREE) || self.w(p).text.ends_with("ly") && !self.is(p, ATTRIBUTE);
+        if degree && bare && p > 0 && self.is(p - 1, DET | NUMBER) {
             return Some(Red); // five recently read files, the most read book
         }
-        if self.determiner(q) || is(PREPOSITION, w) && !is("as than", w) {
-            let counts = (is(QUANTITY, w) || w == "each") && !is(PREPOSITION, self.left(q, 1));
+        if self.is(q, DET) || w.is(PREPOSITION) && !matches!(w.text, "as" | "than") {
+            let counts = (w.is(QUANTITY) || w == "each") && !self.left(q, 1).is(PREPOSITION);
             return (!counts || !object).then_some(Reed); // but: each read it
         }
         if w == "that" {
             // That read failed; moving that read; but: a tool that read it.
             let before = self.left(q, 1);
-            let verb = irregular(before) == Some(0)
-                || before.ends_with("ing") && !before.ends_with("thing");
-            let points = before.is_empty()
-                || ends(before)
-                || is(PREPOSITION, before)
+            let verb =
+                before.is(BASE) || before.text.ends_with("ing") && !before.text.ends_with("thing");
+            let points = before == ""
+                || before.is(ENDS | PREPOSITION)
                 || before == "what"
-                || verb && !self.determiner(self.phrase(q - 1));
+                || verb && !self.is(self.phrase(q - 1), DET);
             return (points && !object).then_some(Reed);
         }
-        if past(self.w(p)) && self.determiner(p.max(1) - 1) {
+        if self.is(p, PAST) && self.is(p.max(1) - 1, DET) {
             return Some(Reed); // a missed read
         }
         // If read counts drop; it gives him read access.
         if bare
-            && (is(SUBORDINATE, w) && !is("as than", w)
-                || is("me us him them", w) && self.left(q, 1) != "of")
+            && (w.is(SUBORDINATE) && !matches!(w.text, "as" | "than")
+                || matches!(w.text, "me" | "us" | "him" | "them") && self.left(q, 1) != "of")
         {
             return Some(Reed);
         }
-        if number(self.w(p)) && !(p > 0 && self.open(p - 1)) {
-            return self.open(i + 1).then_some(Reed); // 0 read failures
+        if self.is(p, NUMBER) && !(p > 0 && self.is(p - 1, OPEN)) {
+            return self.is(i + 1, OPEN).then_some(Reed); // 0 read failures
         }
         if object
             || self.read_out(i)
-            || is(VERB_NEXT, next)
-            || next.ends_with("ly")
-            || !self.open(p)
+            || next.is(VERB_NEXT)
+            || next.text.ends_with("ly")
+            || !self.is(p, OPEN)
         {
             return None;
         }
         let start = self.phrase(p);
-        let single = is("a an one this each every another", self.w(start));
-        if self.plural(p) && !single {
+        if self.is(p, PLURAL) && !self.is(start, SINGLE) {
             return None;
         }
-        if self.determiner(start) {
+        if self.is(start, DET) {
             return Some(Reed);
         }
         if self.name(p) {
             return None;
         }
         // Show read positions; Second read, for sense; $5 disk read and $9 write.
-        (bare || closed || is(CONJUNCTION, next)).then_some(Reed)
+        (bare || closed || next.is(CONJUNCTION)).then_some(Reed)
     }
 
     /// 4. A verb it is joined to, whose form it shares: read or write, wrote it and read it; or no subject at all.
     fn joined(&self, i: usize) -> Option<Sense> {
         let next = self.w(i + 1);
-        if is(CONJUNCTION, next) {
+        if next.is(CONJUNCTION) {
             let j = if self.adverb(i + 2) { i + 3 } else { i + 2 };
             let other = self.w(j);
-            let noun = self.capital(j) || self.plural(j) || number(other) || other.ends_with("ing");
-            if irregular(other) == Some(0)
-                || self.open(j) && !past(other) && !noun && !is(UNCHANGED, other)
-            {
+            let noun = other.is(CAPITAL | PLURAL | NUMBER) || other.text.ends_with("ing");
+            if other.is(BASE) || other.is(OPEN) && !other.is(PAST | UNCHANGED) && !noun {
                 return Some(Reed); // read and write, read or listen
             }
-            if past(other) {
+            if other.is(PAST) {
                 return Some(Red);
             }
         }
-        let undone = is("not never already just yet once", self.left(i, 1)) && !self.object(i + 1);
+        let undone = self.left(i, 1).is(UNDONE) && !self.object(i + 1);
         let Some(k) = self.before(i) else {
             return Some(if undone { Red } else { self.opening(i) });
         };
         let p = self.w(k);
-        let subject = !(ends(p) || p == "," || is(CONJUNCTION, p) || is("so than as", p));
-        if subject || quote(p) && is(VERB_NEXT, next) {
+        let subject = !p.is(ENDS | COMMA | CONJUNCTION) && !matches!(p.text, "so" | "than" | "as");
+        if subject || p.is(QUOTE) && next.is(VERB_NEXT) {
             return (k + 1..i).any(|j| self.w(j) == "not").then_some(Red); // rules not yet read
         }
         if p == "as" {
@@ -594,20 +635,20 @@ impl Sentence<'_> {
         if undone {
             return Some(self.parallel(k).unwrap_or(Red)); // seen but not read
         }
-        if ends(p) {
+        if p.is(ENDS) {
             return Some(self.opening(i));
         }
         let then = if next == "only" { self.w(i + 2) } else { next };
-        let first = self.w(self.from(k, |j| self.w(j) == "," || self.stops(j)));
-        let last = !(i + 1..self.low.len()).any(|j| self.w(j) == ",");
-        let when = p == "," && last && (is(UNREAL, first) || first == "after");
+        let first = self.w(self.from(k, |j| self.is(j, COMMA) || self.stops(j)));
+        let last = !(i + 1..self.words.len()).any(|j| self.is(j, COMMA));
+        let when = p.is(COMMA) && last && (first.is(UNREAL) || first == "after");
         if p == "so" && self.left(k, 1) != "and" || when && next != "by" {
             return Some(Reed); // it is done, so read the log; when it ends, read the log
         }
-        if p == "," && (is(PREPOSITION, then) || is(VERB_NEXT, then) || then.ends_with("ly")) {
+        if p.is(COMMA) && (then.is(PREPOSITION | VERB_NEXT) || then.text.ends_with("ly")) {
             return Some(Red); // the total, read from the meter
         }
-        if p == "," && self.open(i + 1) && !self.plural(i + 1) && !self.open(i + 2) {
+        if p.is(COMMA) && self.is(i + 1, OPEN) && !self.is(i + 1, PLURAL) && !self.is(i + 2, OPEN) {
             return Some(Reed); // failed, read error
         }
         Some(self.parallel(k).unwrap_or(Reed))
@@ -618,12 +659,13 @@ impl Sentence<'_> {
         let next = self.w(i + 1);
         let then = if next == "only" { self.w(i + 2) } else { next };
         // Read literally, it bans both; read that way, it is a joke; but: read that closely, please.
-        let end = (i + 1..i + 6).find(|&j| self.w(j) == ",").unwrap_or(i);
-        let manner = !is("then and", self.w(end + 1))
+        let end = (i + 1..i + 6).find(|&j| self.is(j, COMMA)).unwrap_or(i);
+        let manner = !matches!(self.w(end + 1).text, "then" | "and")
             && (self.left(end, 1) == "way"
                 || end > i + 1 && (i + 1..end).all(|j| self.adverb(j) || self.w(j) == "less"));
-        let participle =
-            is(PREPOSITION, then) && then != "through" || is("back so alone", then) || manner;
+        let participle = then.is(PREPOSITION) && then != "through"
+            || matches!(then.text, "back" | "so" | "alone")
+            || manner;
         if participle { Red } else { Reed }
     }
 
@@ -636,32 +678,26 @@ impl Sentence<'_> {
             if self.stops(q) {
                 break;
             }
-            let to = w == "to" && (self.determiner(q + 1) || number(self.w(q + 1))); // saved to a file
-            if is(BASE_BEFORE, w) && !to || is("let lets", w) {
+            let to = w == "to" && self.is(q + 1, DET | NUMBER); // saved to a file
+            if w.is(BASE_BEFORE) && !to || matches!(w.text, "let" | "lets") {
                 return Some(Reed);
             }
-            if is(HAVE, w) && (self.determiner(q + 1) || is(OBJECT, self.w(q + 1))) {
+            if w.is(HAVE) && self.is(q + 1, DET | OBJECT) {
                 return Some(Reed); // have the agent pull and read it
             }
-            if is(HAVE, w)
-                || is(BE, w) && past(self.w(q + 1))
-                || past(w) && self.starts(q) && !self.open(q + 1)
+            if w.is(HAVE)
+                || w.is(BE) && self.is(q + 1, PAST)
+                || w.is(PAST) && self.starts(q) && !self.is(q + 1, OPEN)
             {
                 return Some(Red);
             }
             if self.past_verb(q) {
                 // A verb inside "that it ran" or "what each search tried" is not the one joined.
-                let edge = |&j: &usize| {
-                    is(RELATIVE, self.w(j))
-                        || is(SUBORDINATE, self.w(j))
-                        || self.w(j) == ","
-                        || ends(self.w(j))
-                };
+                let edge = |&j: &usize| self.is(j, RELATIVE | SUBORDINATE | ENDS | COMMA);
                 match (q.saturating_sub(4)..q).rev().find(edge) {
                     Some(j)
-                        if !ends(self.w(j))
-                            && self.w(j) != ","
-                            && (!self.starts(j) || quote(self.left(j, 1))) =>
+                        if !self.is(j, ENDS | COMMA)
+                            && (!self.starts(j) || self.left(j, 1).is(QUOTE)) =>
                     {
                         q = j
                     }
@@ -676,28 +712,28 @@ impl Sentence<'_> {
     fn finite(&self, i: usize) -> Sense {
         let Some(k) = self.before(i) else { return Reed };
         let p = self.w(k);
-        if is(ONE, p) || self.w(i + 1) == "by" {
+        if p.is(ONE) || self.w(i + 1) == "by" {
             return Red;
         }
         // Its subject, which in "the checks that read it" is the noun before "that".
-        let relative = is(RELATIVE, p) && k > 0;
+        let relative = p.is(RELATIVE) && k > 0;
         let adjacent = k + 1 == i && !relative;
         let mut k = if relative { k - 1 } else { k };
         let mut start = self.phrase(k);
-        let many = |k: usize| self.plural(k) || self.quantity(k);
+        let many = |k: usize| self.is(k, PLURAL) || self.quantity(k);
         let (near, described) = (many(k), self.describes(k));
         // The noun before a preposition's: many of the notes on the page read well; two of them read it.
         let head = |j: usize| {
-            let noun = self.open(j) && !past(self.w(j)) && !is(ONE, self.left(j, 1));
-            noun || is(QUANTITY, self.w(j)) || is("one each none", self.w(j))
+            let noun = self.is(j, OPEN) && !self.is(j, PAST) && !self.left(j, 1).is(ONE);
+            noun || self.is(j, QUANTITY) || matches!(self.w(j).text, "one" | "each" | "none")
         };
-        while (self.open(k) || is(OBJECT, self.w(k)))
+        while self.is(k, OPEN | OBJECT)
             && !self.name(k)
             && (!many(k)
                 || !relative && self.left(start, 1) != "of"
-                || is("one each", self.left(start, 2)))
+                || matches!(self.left(start, 2).text, "one" | "each"))
             && start > 1
-            && is("of in on from for with at", self.w(start - 1))
+            && self.is(start - 1, OF)
             && head(start - 2)
         {
             k = start - 2;
@@ -705,39 +741,38 @@ impl Sentence<'_> {
         }
         let s = self.w(k);
         // Until you read it; while it boils, I read the paper.
-        let first = self.from(start, |j| ends(self.w(j)));
-        let unreal = (0..start).rev().take(2).any(|q| is(UNREAL, self.w(q)))
-            || is(UNREAL, self.w(first)) && !self.w(first + 1).ends_with("ing");
-        if is(PRONOUN, s) {
+        let first = self.from(start, |j| self.is(j, ENDS));
+        let unreal = (0..start).rev().take(2).any(|q| self.is(q, UNREAL))
+            || self.is(first, UNREAL) && !self.w(first + 1).text.ends_with("ing");
+        if s.is(PRONOUN) {
             let default = if unreal || s == "they" { Reed } else { Red };
-            let own = is("how way", self.left(k, 1)) || is("i we", s) && !unreal; // that changes how I read it
+            let own = matches!(self.left(k, 1).text, "how" | "way")
+                || matches!(s.text, "i" | "we") && !unreal; // that changes how I read it
             return self.tense(i, k, own).unwrap_or(default);
         }
-        let joined = self.left(start, 1) == "and" && start > 1 && self.open(start - 2); // Ann and Ben read it
-        let many = many(k) || (k + 1..i).any(|j| is("both all", self.w(j)));
+        let joined = self.left(start, 1) == "and" && start > 1 && self.is(start - 2, OPEN); // Ann and Ben read it
+        let many = many(k) || (k + 1..i).any(|j| matches!(self.w(j).text, "both" | "all"));
         if !many && !joined {
             return Red;
         }
         // What follows "read" and any "so far" or "again", and what follows its adverbs.
-        let so_far = |j: &usize| !is("straight again later earlier so far aloud back", self.w(*j));
-        let after = (i + 1..).find(so_far).map_or("", |j| self.w(j));
-        let next = (i + 1..)
-            .find(|&j| !self.adverb(j))
-            .map_or("", |j| self.w(j));
-        let participle = after.is_empty()
-            || ends(after) && !quote(after)
-            || after == ","
-            || is("from by", next)
-            || is(PREPOSITION, after) && !is("as like", after)
-            || is(FINITE, after) && !is("is was has does isn't wasn't doesn't", after);
+        let after = (i + 1..).find(|&j| !self.is(j, TRAILING));
+        let after = after.map(|j| self.w(j)).unwrap_or_default();
+        let next = (i + 1..).find(|&j| !self.adverb(j));
+        let next = next.map(|j| self.w(j)).unwrap_or_default();
+        let participle = after == ""
+            || after.is(ENDS | COMMA) && !after.is(QUOTE)
+            || matches!(next.text, "from" | "by")
+            || after.is(PREPOSITION) && !matches!(after.text, "as" | "like")
+            || after.is(FINITE) && !after.is(SINGULAR);
         // So files read from the cache are stale: the clause has its own verb.
-        let own = is(SUBORDINATE, self.left(start, 1)) && self.verb_after(i);
+        let own = self.left(start, 1).is(SUBORDINATE) && self.verb_after(i);
         let participle = participle && adjacent && !self.read_out(i);
         if (near || many) && participle && (own || !described) {
             return Red; // the pages read so far; files read later are checked
         }
         // Daggs read four scenes: a name that only looks plural.
-        let default = if self.plural(k) && self.name(k) {
+        let default = if self.is(k, PLURAL) && self.name(k) {
             Red
         } else {
             Reed
@@ -750,18 +785,21 @@ impl Sentence<'_> {
     fn tense(&self, i: usize, subject: usize, own: bool) -> Option<Sense> {
         let edge = |j: usize| self.edge(j);
         let clause = (self.from(subject, edge)..self.to(i, edge)).filter(|&j| j != i);
-        let ahead = self.low.windows(3).any(|w| w == ["from", "now", "on"]);
+        let ahead = self
+            .words
+            .windows(3)
+            .any(|w| w[0] == "from" && w[1] == "now" && w[2] == "on");
         let time = clause.map(|j| self.time(j, i)).sum::<i32>() + 3 * ahead as i32;
         if time != 0 {
             return Some(if time < 0 { Red } else { Reed });
         }
         // I read it once more and commit; I read it and found.
-        for j in (i + 1..self.to(i, |j| ends(self.w(j)))).filter(|&j| self.w(j) == "and") {
+        for j in (i + 1..self.to(i, |j| self.is(j, ENDS))).filter(|&j| self.w(j) == "and") {
             let verb = if self.adverb(j + 1) { j + 2 } else { j + 1 };
-            if past(self.w(verb)) && (!self.open(verb + 1) || number(self.w(verb + 1))) {
+            if self.is(verb, PAST) && (!self.is(verb + 1, OPEN) || self.is(verb + 1, NUMBER)) {
                 return Some(Red);
             }
-            if self.open(verb) && self.adverb(j - 1) || irregular(self.w(verb)) == Some(0) {
+            if self.is(verb, OPEN) && self.adverb(j - 1) || self.is(verb, BASE) {
                 return Some(Reed);
             }
         }
@@ -779,15 +817,15 @@ impl Sentence<'_> {
     /// How a time word points: negative for the past, positive for the present.
     fn time(&self, j: usize, i: usize) -> i32 {
         let (w, before, after) = (self.w(j), self.left(j, 1), self.w(j + 1));
-        let year = number(after)
-            && (after.starts_with("19") || after.starts_with("20"))
-            && after.len() > 3;
-        let date = is("in on since", w) && (year || is(MONTH, after));
+        let year = after.is(NUMBER)
+            && (after.text.starts_with("19") || after.text.starts_with("20"))
+            && after.text.len() > 3;
+        let date = matches!(w.text, "in" | "on" | "since") && (year || after.is(MONTH));
         // Last week; since they last read it.
-        if is(PAST_TIME, w) || w == "last" && (is(PERIOD, after) || j + 1 == i) || date {
+        if w.is(PAST_TIME) || w == "last" && (after.is(PERIOD) || j + 1 == i) || date {
             -2
-        } else if is(PRESENT_TIME, w)
-            || w == "every" && is(PERIOD, after)
+        } else if w.is(PRESENT_TIME)
+            || w == "every" && after.is(PERIOD)
             || w == "now" && before != "just"
             || w == "still" && j + 1 == i
         {
@@ -800,10 +838,9 @@ impl Sentence<'_> {
     /// How a verb points: -1 for the past, 1 for the present.
     fn mood(&self, j: usize) -> i32 {
         let (w, before) = (self.w(j), self.left(j, 1));
-        let one = is(ONE, before)
-            || is(RELATIVE, before)
-            || j > 0 && self.open(j - 1) && !self.plural(j - 1);
-        if is(PRESENT, w) || third_person(w) && one {
+        let one =
+            before.is(ONE | RELATIVE) || j > 0 && self.is(j - 1, OPEN) && !self.is(j - 1, PLURAL);
+        if w.is(PRESENT) || w.is(THIRD) && one {
             1
         } else {
             -(self.past_verb(j) as i32)
@@ -813,13 +850,14 @@ impl Sentence<'_> {
 
 /// How the "read" at `toks[i]` is said, in the sentence `toks` holds.
 pub fn sense_at(toks: &[String], i: usize) -> Sense {
-    Sentence::new(toks).sense(i)
+    let low: Vec<String> = toks.iter().map(|t| t.to_lowercase()).collect();
+    let words = toks.iter().zip(&low).map(|(t, l)| (t.as_str(), l.as_str()));
+    Sentence::new(words).sense(i)
 }
 
-/// Whether a token is a "read" this crate decides: read itself, or a compound holding it.
-fn is_read(t: &str) -> bool {
-    t.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
+/// Whether a token in lower case is a "read" this crate decides: read itself, or a compound holding it.
+fn is_read(low: &str) -> bool {
+    low.split(|c: char| !c.is_alphanumeric())
         .any(|part| part == "read")
 }
 
@@ -827,24 +865,34 @@ fn is_read(t: &str) -> bool {
 /// whole ("read-only", "re-read"), so "read" is always the first or last four bytes; inside an identifier
 /// (cache_read_tokens) only the "read" is given.
 pub fn senses(text: &str) -> Vec<(usize, usize, Sense)> {
-    let toks = tokens(text);
-    let words: Vec<String> = toks.iter().map(|t| t.text.clone()).collect();
+    // Curly apostrophes as straight ones, which are two bytes shorter; `place` is where a byte was.
+    let plain = text.replace('’', "'");
+    let curly = text.match_indices('’').enumerate();
+    let curly: Vec<usize> = curly.map(|(n, (at, _))| at - 2 * n).collect();
+    let place = |k: usize| k + 2 * curly.partition_point(|&c| c < k);
+    let low = plain.to_ascii_lowercase();
     let mut out = Vec::new();
-    let mut from = 0;
-    for words in words.split_inclusive(|w| matches!(w.as_str(), "." | "!" | "?")) {
-        let sentence = Sentence::new(words);
-        for i in (0..words.len()).filter(|&i| is_read(&words[i])) {
-            let Token { start, end, .. } = toks[from + i];
-            let low = text[start..end].to_ascii_lowercase();
-            let inside = if low.starts_with("read") || low.ends_with("read") {
-                None
-            } else {
-                low.find("read")
-            };
-            let (start, end) = inside.map_or((start, end), |r| (start + r, start + r + 4));
-            out.push((start, end, sentence.sense(i)));
+    for Range { start, end } in sentences(&low) {
+        if !low[start..end].contains("read") {
+            continue;
         }
-        from += words.len();
+        let spans = spans(&low[start..end]).map(|at| start + at.start..start + at.end);
+        let mut toks = Vec::with_capacity((end - start) / 4);
+        toks.extend(spans);
+        let words = toks.iter().map(|at| (&plain[at.clone()], &low[at.clone()]));
+        let sentence = Sentence::new(words);
+        for (i, at) in toks.into_iter().enumerate() {
+            let word = &low[at.clone()];
+            if !is_read(word) {
+                continue;
+            }
+            let whole = word.starts_with("read") || word.ends_with("read");
+            let inside = word
+                .find("read")
+                .map_or(0..0, |r| at.start + r..at.start + r + 4);
+            let Range { start, end } = if whole { at } else { inside };
+            out.push((place(start), place(end), sentence.sense(i)));
+        }
     }
     out
 }

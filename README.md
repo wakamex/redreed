@@ -7,7 +7,7 @@ $ echo "The agent read the file; please read it read-only." | redreed
 The agent red the file; please reed it reed-only.
 ```
 
-On 400 sentences from coding-agent sessions that no rule was written on, it says "read" rightly 90% of the time, against 79% for [spaCy](https://spacy.io/)'s medium English tagger and 78% for the homograph model inside [kale-tts-1-nano](https://huggingface.co/KaleComputer/kale-tts-1-nano), with no model, no weights and no dependencies.
+On 400 sentences from coding-agent sessions that no rule was written on, it says "read" rightly 90% of the time, against 79% for [spaCy](https://spacy.io/)'s medium English tagger and 78% for the homograph model inside [kale-tts-1-nano](https://huggingface.co/KaleComputer/kale-tts-1-nano), with no model, no weights and no dependencies. It takes about 4 microseconds a sentence on one desktop core.
 
 ## How it decides
 
@@ -56,6 +56,8 @@ The swapped sentences use 26 verbs, such as check, load, write and take. Scores 
 The rules were written on about 2,600 other sentences with "read" from agent replies, 4,033 other swapped sentences and the public sets. Where the sentence settles the sense they are right on 98% of the first group and 92% of the held-out sample, so only the held-out scores say how they do on new text.
 
 spaCy counts as red where it tags "read" VBD or VBN. kale's frontend counts by the vowel in the pronunciation it writes. Its tables were trained on the Wikipedia data's train split.
+
+The speed is `redreed --spans` on the 125 Wikipedia sentences repeated 400 times: 50,000 sentences in 0.18 seconds on one core of an AMD Ryzen 9 3950X.
 
 Score other sentences, `sense<TAB>sentence` a line after a header line, with `cargo run --release --example score -- FILE`.
 
