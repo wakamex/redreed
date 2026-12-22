@@ -37,6 +37,9 @@ A tool is right when it gives the first "read" of a sentence the sense its label
 | Neural classifier, RoBERTa base, trained on the sentences the rules were written on | 371 (92.8%) | 363 (94.3%) | 7,161 (92.4%) |
 | Neural classifier, ALBERT base, trained on the same sentences | 367 (91.8%) | 360 (93.5%) | 7,030 (90.7%) |
 | Neural classifier, ALBERT base, trained as published | 361 (90.2%) | 351 (91.2%) | 6,410 (82.7%) |
+| hyperbox, given the rules' answer | 364 (91.0%) | 356 (92.5%) | 6,788 (87.6%) |
+| hyperbox | 359 (89.8%) | 352 (91.4%) | 6,707 (86.5%) |
+| Linear model | 354 (88.5%) | 345 (89.6%) | 6,581 (84.9%) |
 | misaki 0.9.4 | 319 (79.8%) | 312 (81.0%) | 6,259 (80.8%) |
 | spaCy en_core_web_md 3.8.0 | 317 (79.2%) | 310 (80.5%) | 6,110 (78.8%) |
 | kale-tts-1-nano's frontend | 310 (77.5%) | 301 (78.2%) | not run |
@@ -71,6 +74,8 @@ spaCy counts as red where it tags "read" as past tense or past participle (VBD o
 The speed is `redreed --spans` on the 125 Wikipedia sentences repeated 400 times: 50,000 sentences in 0.18 seconds on one core of an AMD Ryzen 9 3950X.
 
 The neural classifier is the best published method for words like this, by [Nicolis and Klimkov (2021)](https://www.isca-archive.org/ssw_2021/nicolis21_ssw.html): a language model's vector for "read" in its sentence, then logistic regression. As published it uses [ALBERT base](https://huggingface.co/albert/albert-base-v2) and learns from the 112 "read" sentences in the Wikipedia data's train split. The other two learned from 6,725 of the sentences the rules were written on, and cross-validation on those chose [RoBERTa base](https://huggingface.co/FacebookAI/roberta-base) over three other models. Each was scored once. The best one's lead over redreed is 6 to 9 points on the swapped verbs, but anywhere from 1 behind to 7 ahead on the agent replies. In PyTorch it takes about 90 ms a sentence on the same core.
+
+[hyperbox](https://github.com/wakamex/hyperbox) (boosted trees, version 0.1.0 with default settings) and the linear model (logistic regression) use no language model. They learned from what redreed sees: the words near "read", their grammar classes and what the rest of the sentence holds. The table has them trained on 53,885 sentences, the same 6,725 and 47,160 more swapped verbs. From the 6,725 alone they get 352 and 347 of the agent replies. On those replies hyperbox and redreed are too close to call, whether hyperbox is given the rules' answer (2 points behind to 4 ahead) or not (3 behind to 3 ahead), and its model is 33 to 43 MB.
 
 Score other sentences, `sense<TAB>sentence` a line after a header line, with `cargo run --release --example score -- FILE`.
 
