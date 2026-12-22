@@ -1,36 +1,48 @@
 //! redreed: each line of standard input with "read" respelled as it is said, "red" or "reed".
 //!   redreed            respell
 //!   redreed --senses   each line's readings instead, one "red" or "reed" per "read", space-separated
+//!   redreed --spans    each line's "read"s as START END SENSE triples (the word's byte offsets in the line),
+//!                      space-separated, for a program that respells the text itself; an empty line for none
+use redreed::Sense;
 use std::io::{BufRead, Write};
 
+const USAGE: &str = "usage: redreed [--senses | --spans] < TEXT
+  respells each \"read\" in each line as it is said (red or reed)
+  --senses  prints each line's readings instead, one red or reed per \"read\"
+  --spans   prints each \"read\" as START END SENSE (byte offsets in its line), a line of output per line of input";
+
+fn name(s: Sense) -> &'static str {
+    if s == Sense::Red { "red" } else { "reed" }
+}
+
 fn main() {
-    let senses = std::env::args().any(|a| a == "--senses");
-    if std::env::args().any(|a| a == "-h" || a == "--help") {
-        println!(
-            "usage: redreed [--senses] < TEXT\n  respells each \"read\" as it is said (red or reed); --senses prints the readings instead"
-        );
+    let arg = |a: &str| std::env::args().any(|x| x == a);
+    if arg("-h") || arg("--help") {
+        println!("{USAGE}");
         return;
     }
-    let out = std::io::stdout();
-    let mut out = out.lock();
+    let (senses, spans) = (arg("--senses"), arg("--spans"));
+    let mut out = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
-        let said = if senses {
-            redreed::senses(&line)
+        let found = redreed::senses(&line);
+        let said = if spans {
+            found
                 .iter()
-                .map(|&(_, _, s)| {
-                    if s == redreed::Sense::Red {
-                        "red"
-                    } else {
-                        "reed"
-                    }
-                })
+                .map(|&(a, b, s)| format!("{a} {b} {}", name(s)))
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else if senses {
+            found
+                .iter()
+                .map(|&(_, _, s)| name(s))
                 .collect::<Vec<_>>()
                 .join(" ")
         } else {
             redreed::respell(&line)
         };
-        if writeln!(out, "{said}").is_err() {
+        // (flushed each line, for a program that sends a line and waits for its answer)
+        if writeln!(out, "{said}").and_then(|()| out.flush()).is_err() {
             break;
         }
     }

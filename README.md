@@ -56,7 +56,7 @@ It needs Rust 1.88 or later, and has no dependencies.
 
 ## Use
 
-- Command line: `redreed` respells each line of standard input; `redreed --senses` prints each line's readings, one "red" or "reed" per "read".
+- Command line: `redreed` respells each line of standard input; `redreed --senses` prints each line's readings, one "red" or "reed" per "read". `redreed --spans` prints each "read" as its byte offsets in the line and its reading (`4 8 red`), a line out for each line in, for a program that respells the text itself, as [gear](https://github.com/wakamex/gear) does to keep track of where each spoken word came from.
 - Rust: `redreed::respell(text)`, or `redreed::senses(text)` for each "read"'s place in bytes and its [`Sense`](src/lib.rs).
 - C: link the static or shared library and call `char *redreed_respell(const char *text)`, then `redreed_free` on what it returns.
 
