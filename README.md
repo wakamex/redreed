@@ -9,6 +9,8 @@ The agent red the file; please reed it reed-only.
 
 On 400 sentences from coding-agent sessions that no rule was written on, it says "read" rightly 90% of the time, against 80% for [misaki](https://github.com/hexgrad/misaki), the front end of the [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) TTS model, 79% for [spaCy](https://spacy.io/)'s medium English tagger and 78% for the homograph model inside [kale-tts-1-nano](https://huggingface.co/KaleComputer/kale-tts-1-nano), with no model, no weights and no dependencies. It takes about 4 microseconds a sentence on one desktop core.
 
+A neural classifier trained for this one word does better, 93%, but needs a 499 MB language model and about 25,000 times as long.
+
 ## How it decides
 
 It asks five questions, in order:
@@ -32,6 +34,9 @@ A tool is right when it gives the first "read" of a sentence the sense its label
 | --- | --- | --- | --- |
 | redreed | 360 (90.0%) | 354 (91.9%) | 6,565 (84.7%) |
 | redreed's first version | 331 (82.8%) | 325 (84.4%) | 6,034 (77.8%) |
+| Neural classifier, RoBERTa base, trained on the sentences the rules were written on | 371 (92.8%) | 363 (94.3%) | 7,161 (92.4%) |
+| Neural classifier, ALBERT base, trained on the same sentences | 367 (91.8%) | 360 (93.5%) | 7,030 (90.7%) |
+| Neural classifier, ALBERT base, trained as published | 361 (90.2%) | 351 (91.2%) | 6,410 (82.7%) |
 | misaki 0.9.4 | 319 (79.8%) | 312 (81.0%) | 6,259 (80.8%) |
 | spaCy en_core_web_md 3.8.0 | 317 (79.2%) | 310 (80.5%) | 6,110 (78.8%) |
 | kale-tts-1-nano's frontend | 310 (77.5%) | 301 (78.2%) | not run |
@@ -64,6 +69,8 @@ The rules were written on about 2,600 other sentences with "read" from agent rep
 spaCy counts as red where it tags "read" as past tense or past participle (VBD or VBN). The other tools count by the vowel in the pronunciation they write. misaki uses spaCy's small tagger, and also says red for a present verb after I, you, we, they or a plural (VBP). eSpeak NG has a rule: red after a form of have, be or get, otherwise reed. g2p_en uses the tagger of [NLTK](https://www.nltk.org/) (3.8.1 here), and its table says reed for the past tense and red for everything else, so "He read it yesterday" comes out as "reed". kale's tables were trained on the Wikipedia data's train split.
 
 The speed is `redreed --spans` on the 125 Wikipedia sentences repeated 400 times: 50,000 sentences in 0.18 seconds on one core of an AMD Ryzen 9 3950X.
+
+The neural classifier is the best published method for words like this, by [Nicolis and Klimkov (2021)](https://www.isca-archive.org/ssw_2021/nicolis21_ssw.html): a language model's vector for "read" in its sentence, then logistic regression. As published it uses [ALBERT base](https://huggingface.co/albert/albert-base-v2) and learns from the 112 "read" sentences in the Wikipedia data's train split. The other two learned from 6,725 of the sentences the rules were written on, and cross-validation on those chose [RoBERTa base](https://huggingface.co/FacebookAI/roberta-base) over three other models. Each was scored once. The best one's lead over redreed is 6 to 9 points on the swapped verbs, but anywhere from 1 behind to 7 ahead on the agent replies. In PyTorch it takes about 90 ms a sentence on the same core.
 
 Score other sentences, `sense<TAB>sentence` a line after a header line, with `cargo run --release --example score -- FILE`.
 
