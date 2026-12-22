@@ -7,7 +7,8 @@
 //! 3. Is it a noun? "a quick read of it", "the read position" are reed.
 //! 4. Is it joined to another verb? "wrote and read" is red, "open it and read it" is reed.
 //! 5. Otherwise it is a verb with a subject. One person or thing makes it past, since the present would be
-//!    "reads"; after I, you, we, they or a plural, the tense of its clause decides.
+//!    "reads"; after I, you, we, they or a plural, the tense of its clause decides, and where that is open after
+//!    they or a plural, the sentence before does.
 //!
 //! Only closed word classes are listed (pronouns, determiners, auxiliaries, prepositions, conjunctions, common
 //! adverbs, irregular verbs). [`respell`] writes "read" as "red" or "reed" for a speech model.
@@ -301,13 +302,15 @@ impl PartialEq<&str> for Word<'_> {
 
 struct Sentence<'a> {
     words: Vec<Word<'a>>,
+    /// The sentence before it, as written and in lower case; empty where there is none.
+    before: (&'a str, &'a str),
 }
 
 impl<'a> Sentence<'a> {
     /// Of words as written and in lower case.
-    fn new(words: impl Iterator<Item = (&'a str, &'a str)>) -> Self {
+    fn new(words: impl Iterator<Item = (&'a str, &'a str)>, before: (&'a str, &'a str)) -> Self {
         let words = words.map(|(raw, low)| Word::new(raw, low)).collect();
-        Sentence { words }
+        Sentence { words, before }
     }
 
     /// The word at `k`, or none outside the sentence.
@@ -480,6 +483,9 @@ impl<'a> Sentence<'a> {
         if p.is(BASE_BEFORE) && !had || matches!(p.text, "rather" | "why") {
             return Some(Reed);
         }
+        if p == "had" && matches!(self.w(k + 1).text, "better" | "best") {
+            return Some(Reed); // you had better read it
+        }
         if p.is(HAVE | BE) || had {
             return Some(if self.w(i + 1) == "access" { Reed } else { Red });
         }
@@ -555,6 +561,13 @@ impl<'a> Sentence<'a> {
         let degree = self.is(p, DEGREE) || self.w(p).text.ends_with("ly") && !self.is(p, ATTRIBUTE);
         if degree && bare && p > 0 && self.is(p - 1, DET | NUMBER) {
             return Some(Red); // five recently read files, the most read book
+        }
+        if q == p
+            && w.text.ends_with("'s")
+            && self.is(i + 1, DET | OBJECT)
+            && !self.is(i + 2, PERIOD)
+        {
+            return Some(Red); // Tom's read this book: he has
         }
         if self.is(q, DET) || w.is(PREPOSITION) && !matches!(w.text, "as" | "than") {
             let counts = (w.is(QUANTITY) || w == "each") && !self.left(q, 1).is(PREPOSITION);
@@ -663,7 +676,13 @@ impl<'a> Sentence<'a> {
         let manner = !matches!(self.w(end + 1).text, "then" | "and")
             && (self.left(end, 1) == "way"
                 || end > i + 1 && (i + 1..end).all(|j| self.adverb(j) || self.w(j) == "less"));
-        let participle = then.is(PREPOSITION) && then != "through"
+        // Read as many as you can; but: read as a warning, it fits.
+        let compares = next == "as"
+            && matches!(
+                self.w(i + 2).text,
+                "many" | "much" | "few" | "little" | "often" | "far"
+            );
+        let participle = then.is(PREPOSITION) && then != "through" && !compares
             || matches!(then.text, "back" | "so" | "alone")
             || manner;
         if participle { Red } else { Reed }
@@ -744,11 +763,20 @@ impl<'a> Sentence<'a> {
         let first = self.from(start, |j| self.is(j, ENDS));
         let unreal = (0..start).rev().take(2).any(|q| self.is(q, UNREAL))
             || self.is(first, UNREAL) && !self.w(first + 1).text.ends_with("ing");
+        // The more you read, the more you know.
+        let more = |j: usize| {
+            let degree = self.w(j + 1).text;
+            self.w(j) == "the" && (matches!(degree, "more" | "less") || degree.ends_with("er"))
+        };
+        let next = self.to(i, |j| self.is(j, COMMA)) + 1;
+        let unreal =
+            unreal || more(self.from(start, |j| self.edge(j))) && (more(i + 1) || more(next));
         if s.is(PRONOUN) {
             let default = if unreal || s == "they" { Reed } else { Red };
             let own = matches!(self.left(k, 1).text, "how" | "way")
                 || matches!(s.text, "i" | "we") && !unreal; // that changes how I read it
-            return self.tense(i, k, own).unwrap_or(default);
+            let earlier = || if s == "they" { self.earlier() } else { None };
+            return self.tense(i, k, own).or_else(earlier).unwrap_or(default);
         }
         let joined = self.left(start, 1) == "and" && start > 1 && self.is(start - 2, OPEN); // Ann and Ben read it
         let many = many(k) || (k + 1..i).any(|j| matches!(self.w(j).text, "both" | "all"));
@@ -777,7 +805,9 @@ impl<'a> Sentence<'a> {
         } else {
             Reed
         };
-        self.tense(i, k, false).unwrap_or(default)
+        self.tense(i, k, false)
+            .or_else(|| self.earlier())
+            .unwrap_or(default)
     }
 
     /// Past or present: from the time words of its own clause, then a verb it is joined to, then (unless `own`)
@@ -810,8 +840,21 @@ impl<'a> Sentence<'a> {
         let stops = |j: usize| self.stops(j);
         let others =
             (self.from(subject, stops)..self.to(i, stops)).filter(|&j| j != i && j != subject);
-        let sum: i32 = others.map(|j| self.time(j, i) + self.mood(j)).sum();
+        self.points(others, i)
+    }
+
+    /// Past or present from the time words and verbs at `places`.
+    fn points(&self, places: impl Iterator<Item = usize>, i: usize) -> Option<Sense> {
+        let sum: i32 = places.map(|j| self.time(j, i) + self.mood(j)).sum();
         (sum != 0).then_some(if sum < 0 { Red } else { Reed })
+    }
+
+    /// The same from the sentence before: the visitors sat down; they read the menu.
+    fn earlier(&self) -> Option<Sense> {
+        let (plain, low) = self.before;
+        let words = spans(low).map(|at| (&plain[at.clone()], &low[at]));
+        let before = Sentence::new(words, ("", ""));
+        before.points(0..before.words.len(), usize::MAX)
     }
 
     /// How a time word points: negative for the past, positive for the present.
@@ -852,7 +895,7 @@ impl<'a> Sentence<'a> {
 pub fn sense_at(toks: &[String], i: usize) -> Sense {
     let low: Vec<String> = toks.iter().map(|t| t.to_lowercase()).collect();
     let words = toks.iter().zip(&low).map(|(t, l)| (t.as_str(), l.as_str()));
-    Sentence::new(words).sense(i)
+    Sentence::new(words, ("", "")).sense(i)
 }
 
 /// Whether a token in lower case is a "read" this crate decides: read itself, or a compound holding it.
@@ -861,7 +904,8 @@ fn is_read(low: &str) -> bool {
         .any(|part| part == "read")
 }
 
-/// Each "read" in `text`: its place in bytes and how it is said, judged from its own sentence. A compound is given
+/// Each "read" in `text`: its place in bytes and how it is said, judged from its own sentence and, for "they read
+/// it" and "the visitors read it" with no other sign of the tense, from the one before. A compound is given
 /// whole ("read-only", "re-read"), so "read" is always the first or last four bytes; inside an identifier
 /// (cache_read_tokens) only the "read" is given.
 pub fn senses(text: &str) -> Vec<(usize, usize, Sense)> {
@@ -872,7 +916,9 @@ pub fn senses(text: &str) -> Vec<(usize, usize, Sense)> {
     let place = |k: usize| k + 2 * curly.partition_point(|&c| c < k);
     let low = plain.to_ascii_lowercase();
     let mut out = Vec::new();
+    let mut last = 0..0;
     for Range { start, end } in sentences(&low) {
+        let before = std::mem::replace(&mut last, start..end);
         if !low[start..end].contains("read") {
             continue;
         }
@@ -880,7 +926,7 @@ pub fn senses(text: &str) -> Vec<(usize, usize, Sense)> {
         let mut toks = Vec::with_capacity((end - start) / 4);
         toks.extend(spans);
         let words = toks.iter().map(|at| (&plain[at.clone()], &low[at.clone()]));
-        let sentence = Sentence::new(words);
+        let sentence = Sentence::new(words, (&plain[before.clone()], &low[before]));
         for (i, at) in toks.into_iter().enumerate() {
             let word = &low[at.clone()];
             if !is_read(word) {

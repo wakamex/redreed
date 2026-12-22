@@ -110,14 +110,24 @@ fn places_hold_beside_longer_letters() {
 }
 
 #[test]
-fn neighbouring_sentences_do_not_count() {
-    let alone = "They read the logs.";
-    for before in [
-        "It was done yesterday.",
-        "He wrote it and left.",
-        "From now on it runs.",
+fn the_sentence_before_settles_an_open_tense() {
+    for (want, text) in [
+        ("red", "The visitors sat down. They read the menu."),
+        (
+            "reed",
+            "The visitors sit and it is quiet. They read the menu.",
+        ),
+        ("red", "The museum was full. The visitors read the signs."),
+        ("reed", "The museum is full. The visitors read the signs."),
+        // Its own time word comes first, and the sentence after does not count.
+        (
+            "reed",
+            "The museum was full. The visitors read the signs every day.",
+        ),
+        ("reed", "The visitors read the signs. The museum was full."),
+        // I, you and we keep to their own sentence.
+        ("red", "The museum is full. We read the signs."),
     ] {
-        let both = format!("{before} {alone} {before}");
-        assert_eq!(senses(&both)[0].2, senses(alone)[0].2, "{both}");
+        assert_eq!(senses(text)[0].2, label(want), "{text}");
     }
 }

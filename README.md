@@ -16,10 +16,10 @@ A neural classifier trained for this one word does better, 93%, but needs a 499 
 It asks five questions, in order:
 
 1. Is it part of a compound? "read-only" and "read-write" are reed, and an adjective made of the participle, "well-read" or "much-read", is red.
-2. Does a small grammar word govern it? After to, a modal, do, let or please it is the base form, reed: "to read", "will read", "did the teacher read it", "let the test read". After have or be it is the participle, red: "has read", "was read", "gets read".
+2. Does a small grammar word govern it? After to, a modal, had better, do, let or please it is the base form, reed: "to read", "will read", "did the teacher read it", "let the test read". After have or be it is the participle, red: "has read", "was read", "gets read".
 3. Is it a noun? "A good read", "my read on it" and "read positions" are reed: a determiner comes before it and no object after it, or it describes the noun that follows.
 4. Is it joined to another verb? Then it has that verb's form: "wrote it and read it" is red, "open it and read it" is reed. With nothing before it, it is an instruction, "Read the log", unless what follows makes it a participle, "Read literally, the rule bans both".
-5. Otherwise it is a verb with a subject. After he, she, it or a singular noun a bare "read" can only be past, since the present would be "reads": "The agent read the file" is red. After I, you, we, they or a plural, the tense of its clause decides, from time words ("yesterday", "every day"), then a verb it is joined to, then the other verbs of the sentence.
+5. Otherwise it is a verb with a subject. After he, she, it or a singular noun a bare "read" can only be past, since the present would be "reads": "The agent read the file" is red. After I, you, we, they or a plural, the tense of its clause decides, from time words ("yesterday", "every day"), then a verb it is joined to, then the other verbs of the sentence. Where all that leaves it open after they or a plural, the sentence before decides.
 
 The word lists are mostly English's closed classes: pronouns, determiners, auxiliaries, prepositions, conjunctions, common adverbs and the irregular verbs' forms.
 
@@ -32,7 +32,7 @@ A tool is right when it gives the first "read" of a sentence the sense its label
 
 | Tool | Agent replies, all 400 | Agent replies, the 385 the sentence settles | Swapped verbs, 7,751 |
 | --- | --- | --- | --- |
-| redreed | 360 (90.0%) | 354 (91.9%) | 6,565 (84.7%) |
+| redreed | 360 (90.0%) | 354 (91.9%) | 6,564 (84.7%) |
 | redreed's first version | 331 (82.8%) | 325 (84.4%) | 6,034 (77.8%) |
 | Neural classifier, RoBERTa base, trained on the sentences the rules were written on | 371 (92.8%) | 363 (94.3%) | 7,161 (92.4%) |
 | Neural classifier, ALBERT base, trained on the same sentences | 367 (91.8%) | 360 (93.5%) | 7,030 (90.7%) |
@@ -69,6 +69,11 @@ The swapped sentences use 26 verbs, such as check, load, write and take. Scores 
 
 The rules were written on about 2,600 other sentences with "read" from agent replies, 4,033 other swapped sentences and the public sets. Where the sentence settles the sense they are right on 98% of the first group and 92% of the held-out sample, so only the held-out scores say how they do on new text.
 
+Two additions made later leave the 400 answers as they were. Each was tested once, on text it was not written on:
+
+- Phrases such as "had better", "read as many as you can", "the more you read" and "Anna's read this" come from half of 1,200 everyday sentences from [Tatoeba](https://tatoeba.org/), labelled by the tense of their German and French translations. On the other 602 redreed gets 546 right (90.7%), three more than before, and misaki 466 (77.4%).
+- The sentence before, used after they or a plural, was tested on 299,702 swapped verbs from 51,638 Wikipedia articles. It corrects 2,140 answers and spoils 462. On the 7,751 from agent sessions it corrects 14 and spoils 8, because agents change tense from one sentence to the next.
+
 spaCy counts as red where it tags "read" as past tense or past participle (VBD or VBN). The other tools count by the vowel in the pronunciation they write. misaki uses spaCy's small tagger, and also says red for a present verb after I, you, we, they or a plural (VBP). eSpeak NG has a rule: red after a form of have, be or get, otherwise reed. g2p_en uses the tagger of [NLTK](https://www.nltk.org/) (3.8.1 here), and its table says reed for the past tense and red for everything else, so "He read it yesterday" comes out as "reed". kale's tables were trained on the Wikipedia data's train split.
 
 The speed is `redreed --spans` on the 125 Wikipedia sentences repeated 400 times: 50,000 sentences in 0.18 seconds on one core of an AMD Ryzen 9 3950X.
@@ -98,8 +103,8 @@ Respelled text suits a TTS model that reads letters, such as [Pocket TTS](https:
 ## Limits
 
 - It decides "read" alone, in English; other homographs ("lead", "live", "record") are left as written.
-- It is wrong on about one "read" in ten in agent replies. Of the mistakes with a clear answer, the largest group is a participle right after a singular noun, "no page read so far", which looks like the noun in "a page read". Others are headings and table cells, and sentences whose tense only their meaning shows, such as "They read six seats".
-- A sentence is judged from its own words; the sentence before it does not count.
+- It is wrong on about one "read" in ten in agent replies. Of the mistakes with a clear answer, the largest group is a participle right after a singular noun, "no page read so far", which looks like the noun in "a page read". Others are headings and table cells, and sentences whose tense only the context shows, such as "I read the report", which is correct English in both tenses.
+- A sentence is judged from its own words, and after they or a plural also from the sentence before. After I, you and we the sentence before does not count, because in agent replies it misleads more often than it helps.
 
 ## Development
 
