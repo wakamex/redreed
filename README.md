@@ -7,44 +7,57 @@ $ echo "The agent read the file; please read it read-only." | redreed
 The agent red the file; please reed it reed-only.
 ```
 
-On agent replies it says "read" rightly 88% of the time, against 84% for the homograph model inside [kale-tts-1-nano](https://huggingface.co/KaleComputer/kale-tts-1-nano) and 87% for [spaCy](https://spacy.io/)'s medium English tagger, with no model, no weights and no dependencies.
+On 400 sentences from coding-agent sessions that no rule was written on, it says "read" rightly 90% of the time, against 79% for [spaCy](https://spacy.io/)'s medium English tagger and 78% for the homograph model inside [kale-tts-1-nano](https://huggingface.co/KaleComputer/kale-tts-1-nano), with no model, no weights and no dependencies.
 
 ## How it decides
 
-In order, each from English grammar:
+It asks five questions, in order:
 
-1. Fixed forms: "read-only" and "read-write" are the base form (reed), and an adjective made of the participle, "well-read" or "much-read", is red.
-2. The slot it is in: after have or be ("have read", "was read", "gets read") it is the participle; after to, a modal, do, let or please ("to read", "will read", "did you read") the base form; after a determiner with no object following ("a good read", "my read on it", "read positions") the noun.
-3. Subject-verb agreement: with he, she, it or a singular noun, a bare "read" can only be past, since the present would be "reads": "The agent read the file" is red.
-4. The base form a causative or mandative verb asks for: "let the test read", "suggested that Merton read".
-5. The form of the verb it is joined to by and or or: "written and read by", "read or write".
-6. For the cases left (I, you, we, they and plurals), the tense of its clause: its time words ("yesterday", "now"), its other verbs, and a subordinate clause's present ("until you read it").
+1. Is it part of a compound? "read-only" and "read-write" are reed, and an adjective made of the participle, "well-read" or "much-read", is red.
+2. Does a small grammar word govern it? After to, a modal, do, let or please it is the base form, reed: "to read", "will read", "did the teacher read it", "let the test read". After have or be it is the participle, red: "has read", "was read", "gets read".
+3. Is it a noun? "A good read", "my read on it" and "read positions" are reed: a determiner comes before it and no object after it, or it describes the noun that follows.
+4. Is it joined to another verb? Then it has that verb's form: "wrote it and read it" is red, "open it and read it" is reed. With nothing before it, it is an instruction, "Read the log", unless what follows makes it a participle, "Read literally, the rule bans both".
+5. Otherwise it is a verb with a subject. After he, she, it or a singular noun a bare "read" can only be past, since the present would be "reads": "The agent read the file" is red. After I, you, we, they or a plural, the tense of its clause decides, from time words ("yesterday", "every day"), then a verb it is joined to, then the other verbs of the sentence.
 
-The word lists are English's closed classes: pronouns, determiners, auxiliaries, prepositions, and the irregular verbs' past forms, participles and bases.
+The word lists are mostly English's closed classes: pronouns, determiners, auxiliaries, prepositions, conjunctions, common adverbs and the irregular verbs' forms.
 
 ## Benchmarks
 
-Each "read" is labelled red or reed, and a tool is right when it says the same. The benchmark sets:
+A tool is right when it gives the first "read" of a sentence the sense its label gives. Two held-out sets test sentences that were not looked at while the rules were written:
 
-| Set | Sentences | Labels | Public |
+- Agent replies: 400 sentences with "read" from coding agents' replies, labelled by a language model. In 15 of them the sentence alone does not settle the sense, as in "I read it as a warning", so the table also gives scores without those.
+- Swapped verbs: 7,751 sentences from the same kind of text in which a verb that shows its tense, such as "checked" or "write", is replaced by "read". The verb the author wrote is the label.
+
+| Tool | Agent replies, all 400 | Agent replies, the 385 the sentence settles | Swapped verbs, 7,751 |
 | --- | --- | --- | --- |
-| [Wikipedia Homograph Data](https://github.com/google-research-datasets/WikipediaHomographData), "read" | 125 (13 in its eval split) | by people, Google Research | yes, `tests/data/wikipedia-read.tsv` |
-| Everyday agent sentences | 13 | written for this | yes, `tests/data/everyday.tsv` |
-| Agent replies, held out | 808 | where two language models agreed | no (private sessions) |
-| Agent replies, hard | 92 | by hand | no |
+| redreed | 360 (90.0%) | 354 (91.9%) | 6,565 (84.7%) |
+| redreed's first version | 331 (82.8%) | 325 (84.4%) | 6,034 (77.8%) |
+| spaCy en_core_web_md 3.8.0 | 317 (79.2%) | 310 (80.5%) | 6,110 (78.8%) |
+| kale-tts-1-nano's frontend | 310 (77.5%) | 301 (78.2%) | not run |
+| spaCy en_core_web_sm 3.8.0 | 303 (75.8%) | 296 (76.9%) | 5,861 (75.6%) |
+| Always "reed" | 227 (56.8%) | 218 (56.6%) | 3,801 (49.0%) |
 
-| Tool | Wikipedia, all 125 | Wikipedia eval split (13) | Agent replies, held out (808) | Agent replies, hard (92) | Everyday (13) |
-| --- | --- | --- | --- | --- | --- |
-| redreed | 113 | 10 | 711 (88.0%) | 80 | 12 |
-| spaCy en_core_web_md 3.8.0 | 105 | 9 | 705 (87.3%) | 61 | 11 |
-| spaCy en_core_web_sm 3.8.0 | 107 | 10 | 687 (85.0%) | 58 | 11 |
-| kale-tts-1-nano's frontend | trained on 112 of them | 11 | 677 (83.8%) | 34 | not run |
+Two public sets are in this repository. The rules were written with both in view, so redreed's scores on them guard against mistakes in later changes and do not estimate its accuracy on new text:
+
+| Tool | [Wikipedia Homograph Data](https://github.com/google-research-datasets/WikipediaHomographData), its 125 "read" sentences, labelled by people | Everyday agent sentences, 13, written for this |
+| --- | --- | --- |
+| redreed | 118 | 13 |
+| redreed's first version | 113 | 12 |
+| spaCy en_core_web_md 3.8.0 | 105 | 11 |
+| spaCy en_core_web_sm 3.8.0 | 107 | 11 |
+| kale-tts-1-nano's frontend | trained on 112 of them, 11 of the other 13 | not run |
 
 ### How the benchmarks were made
 
-The agent sentences are every sentence with "read" in about 6,800 coding-agent sessions' replies. Each was labelled by Qwen3.5 9B (run locally, asked for one sentence on the grammar before its answer) and by OpenAI's gpt-6-luna; only those both labelled the same were kept, 1,608, and on a hand-checked set the two agreeing were right 97% of the time. The rules were written against half of them (800) and the 92 hard ones, where kale and spaCy disagreed and each was labelled by hand; the other 808 were scored once the rules were done. The Wikipedia sentences' train split was used to add the rules Wikipedia's prose needs (reviews' "a fine read", subjunctives, names ending in s), which cost 4 of the 808 held-out agent sentences; its eval split's 13 sentences were seen in a failure list during that work, so its score is not a clean held-out result. spaCy counts as red where it tags "read" VBD or VBN. kale's tables were trained on the Wikipedia data's train split, so it is scored on the eval split alone.
+The 400 agent replies were drawn at random, once the rules were final, from 2,052 sentences in 148 sessions that no development set had used, and scored once. Claude Opus 5.6 labelled each from the sentence alone, before any tool's answer was seen, and no person has checked the labels. The 15 open sentences count with the likelier sense. Sentences from one session resemble each other, so intervals come from resampling the 53 sessions behind the 400: redreed's 95% interval is 86% to 94%, and its lead over spaCy's medium tagger is 3 to 17 points.
 
-Score the private sets, `sense<TAB>sentence` a line, with `cargo run --release --example score -- FILE`.
+The swapped sentences use 26 verbs, such as check, load, write and take. Scores are lower on them because the sentence often no longer shows the tense: "They take six seats" and "They took six seats" both become "They read six seats". Those verbs also describe nouns more often than "read" does, as in "the checked files".
+
+The rules were written on about 2,600 other sentences with "read" from agent replies, 4,033 other swapped sentences and the public sets. Where the sentence settles the sense they are right on 98% of the first group and 92% of the held-out sample, so only the held-out scores say how they do on new text.
+
+spaCy counts as red where it tags "read" VBD or VBN. kale's frontend counts by the vowel in the pronunciation it writes. Its tables were trained on the Wikipedia data's train split.
+
+Score other sentences, `sense<TAB>sentence` a line after a header line, with `cargo run --release --example score -- FILE`.
 
 ## Install
 
@@ -56,7 +69,7 @@ It needs Rust 1.88 or later, and has no dependencies.
 
 ## Use
 
-- Command line: `redreed` respells each line of standard input; `redreed --senses` prints each line's readings, one "red" or "reed" per "read". `redreed --spans` prints each "read" as its byte offsets in the line and its reading (`4 8 red`), a line out for each line in, for a program that respells the text itself, as [gear](https://github.com/wakamex/gear) does to keep track of where each spoken word came from.
+- Command line: `redreed` respells each line of standard input; `redreed --senses` prints each line's readings, one "red" or "reed" per "read". `redreed --spans` prints each "read" as its byte offsets in the line and its reading (`4 8 red`), a line out for each line in, with a compound such as "read-only" as one span, for a program that respells the text itself, as [gear](https://github.com/wakamex/gear) does to keep track of where each spoken word came from.
 - Rust: `redreed::respell(text)`, or `redreed::senses(text)` for each "read"'s place in bytes and its [`Sense`](src/lib.rs).
 - C: link the static or shared library and call `char *redreed_respell(const char *text)`, then `redreed_free` on what it returns.
 
@@ -65,7 +78,7 @@ Respelled text suits a TTS model that reads letters, such as [Pocket TTS](https:
 ## Limits
 
 - It decides "read" alone, in English; other homographs ("lead", "live", "record") are left as written.
-- It is wrong on about one "read" in eight in agent replies. The cases left are mostly ones only meaning decides: "I read the diff once more and commit" (present, from the later "commit"), generic statements ("what we read"), and quoted speech whose tense the sentence around it sets.
+- It is wrong on about one "read" in ten in agent replies. Of the mistakes with a clear answer, the largest group is a participle right after a singular noun, "no page read so far", which looks like the noun in "a page read". Others are headings and table cells, and sentences whose tense only their meaning shows, such as "They read six seats".
 - A sentence is judged from its own words; the sentence before it does not count.
 
 ## Development
@@ -75,7 +88,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-The tests score the public sets and fail when the score falls below its floor (80% on the Wikipedia sentences, 12 of 13 everyday sentences). A private set in `data/`, ignored by Git, is scored with the `score` example.
+The tests score the public sets and fail when a score falls below its floor (90% on the Wikipedia sentences, 12 of 13 everyday sentences), or when any sentence of `tests/data/rules.tsv`, which has a short one for each thing the rules know, is wrong.
 
 ## License
 

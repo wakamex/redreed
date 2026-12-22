@@ -1,6 +1,7 @@
 //! The public benchmarks: Google Research's Wikipedia Homograph Data for "read" (tests/data/wikipedia-read.tsv,
 //! Apache-2.0, see tests/data/WIKIPEDIA-HOMOGRAPH-LICENSE) and short sentences as coding agents write them
-//! (tests/data/everyday.tsv). Each score is printed, and a drop below the floor fails.
+//! (tests/data/everyday.tsv). Each score is printed, and a drop below the floor fails. tests/data/rules.tsv has a
+//! sentence for each rule.
 use redreed::{Sense, senses};
 
 fn label(s: &str) -> Sense {
@@ -38,7 +39,7 @@ fn wikipedia_homograph_data() {
     println!(
         "Wikipedia Homograph Data: {right} of {all} right, its eval split {eval_right} of {eval_all}"
     );
-    assert!(right * 100 >= all * 80, "{right} of {all}");
+    assert!(right * 100 >= all * 90, "{right} of {all}");
 }
 
 #[test]
@@ -58,6 +59,15 @@ fn everyday_sentences() {
     assert!(right + 1 >= all, "{right} of {all}");
 }
 
+/// tests/data/rules.tsv holds a short sentence for each thing the rules know, and all of them must be right.
+#[test]
+fn a_sentence_for_each_rule() {
+    for line in include_str!("data/rules.tsv").lines().skip(1) {
+        let (want, sentence) = line.split_once('\t').unwrap();
+        assert_eq!(senses(sentence)[0].2, label(want), "{sentence}");
+    }
+}
+
 #[test]
 fn respells_keeping_case_and_compounds() {
     assert_eq!(
@@ -73,4 +83,29 @@ fn respells_keeping_case_and_compounds() {
         redreed::respell("Thread readers are unread."),
         "Thread readers are unread."
     );
+}
+
+#[test]
+fn spans_start_or_end_with_read() {
+    let text =
+        "Set cache_read_tokens, re-read read.csv and the file's read-only copy; Read's here.";
+    let found = senses(text);
+    assert_eq!(found.len(), 5);
+    for (start, end, _) in found {
+        let span = text[start..end].to_lowercase();
+        assert!(span.starts_with("read") || span.ends_with("read"), "{span}");
+    }
+}
+
+#[test]
+fn neighbouring_sentences_do_not_count() {
+    let alone = "They read the logs.";
+    for before in [
+        "It was done yesterday.",
+        "He wrote it and left.",
+        "From now on it runs.",
+    ] {
+        let both = format!("{before} {alone} {before}");
+        assert_eq!(senses(&both)[0].2, senses(alone)[0].2, "{both}");
+    }
 }
