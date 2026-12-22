@@ -7,7 +7,7 @@ $ echo "The agent read the file; please read it read-only." | redreed
 The agent red the file; please reed it reed-only.
 ```
 
-On 400 sentences from coding-agent sessions that no rule was written on, it says "read" rightly 90% of the time, against 79% for [spaCy](https://spacy.io/)'s medium English tagger and 78% for the homograph model inside [kale-tts-1-nano](https://huggingface.co/KaleComputer/kale-tts-1-nano), with no model, no weights and no dependencies. It takes about 4 microseconds a sentence on one desktop core.
+On 400 sentences from coding-agent sessions that no rule was written on, it says "read" rightly 90% of the time, against 80% for [misaki](https://github.com/hexgrad/misaki), the front end of the [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) TTS model, 79% for [spaCy](https://spacy.io/)'s medium English tagger and 78% for the homograph model inside [kale-tts-1-nano](https://huggingface.co/KaleComputer/kale-tts-1-nano), with no model, no weights and no dependencies. It takes about 4 microseconds a sentence on one desktop core.
 
 ## How it decides
 
@@ -32,10 +32,13 @@ A tool is right when it gives the first "read" of a sentence the sense its label
 | --- | --- | --- | --- |
 | redreed | 360 (90.0%) | 354 (91.9%) | 6,565 (84.7%) |
 | redreed's first version | 331 (82.8%) | 325 (84.4%) | 6,034 (77.8%) |
+| misaki 0.9.4 | 319 (79.8%) | 312 (81.0%) | 6,259 (80.8%) |
 | spaCy en_core_web_md 3.8.0 | 317 (79.2%) | 310 (80.5%) | 6,110 (78.8%) |
 | kale-tts-1-nano's frontend | 310 (77.5%) | 301 (78.2%) | not run |
 | spaCy en_core_web_sm 3.8.0 | 303 (75.8%) | 296 (76.9%) | 5,861 (75.6%) |
+| [eSpeak NG](https://github.com/espeak-ng/espeak-ng) 1.52.0 | 290 (72.5%) | 281 (73.0%) | 4,915 (63.4%) |
 | Always "reed" | 227 (56.8%) | 218 (56.6%) | 3,801 (49.0%) |
+| [g2p_en](https://github.com/Kyubyong/g2p) 2.1.0 | 171 (42.8%) | 164 (42.6%) | 3,589 (46.3%) |
 
 Two public sets are in this repository. The rules were written with both in view, so redreed's scores on them guard against mistakes in later changes and do not estimate its accuracy on new text:
 
@@ -43,19 +46,22 @@ Two public sets are in this repository. The rules were written with both in view
 | --- | --- | --- |
 | redreed | 118 | 13 |
 | redreed's first version | 113 | 12 |
+| misaki 0.9.4 | 108 | 11 |
 | spaCy en_core_web_md 3.8.0 | 105 | 11 |
 | spaCy en_core_web_sm 3.8.0 | 107 | 11 |
+| eSpeak NG 1.52.0 | 86 | 10 |
+| g2p_en 2.1.0 | 40 | 2 |
 | kale-tts-1-nano's frontend | trained on 112 of them, 11 of the other 13 | not run |
 
 ### How the benchmarks were made
 
-The 400 agent replies were drawn at random, once the rules were final, from 2,052 sentences in 148 sessions that no development set had used, and scored once. Claude Opus 5.6 labelled each from the sentence alone, before any tool's answer was seen, and no person has checked the labels. The 15 open sentences count with the likelier sense. Sentences from one session resemble each other, so intervals come from resampling the 53 sessions behind the 400: redreed's 95% interval is 86% to 94%, and its lead over spaCy's medium tagger is 3 to 17 points.
+The 400 agent replies were drawn at random, once the rules were final, from 2,052 sentences in 148 sessions that no development set had used, and scored once. Claude Opus 5.6 labelled each from the sentence alone, before any tool's answer was seen, and no person has checked the labels. The 15 open sentences count with the likelier sense. Sentences from one session resemble each other, so intervals come from resampling the 53 sessions behind the 400: redreed's 95% interval is 86% to 94%, and its lead is 6 to 15 points over misaki and 3 to 17 over spaCy's medium tagger.
 
 The swapped sentences use 26 verbs, such as check, load, write and take. Scores are lower on them because the sentence often no longer shows the tense: "They take six seats" and "They took six seats" both become "They read six seats". Those verbs also describe nouns more often than "read" does, as in "the checked files".
 
 The rules were written on about 2,600 other sentences with "read" from agent replies, 4,033 other swapped sentences and the public sets. Where the sentence settles the sense they are right on 98% of the first group and 92% of the held-out sample, so only the held-out scores say how they do on new text.
 
-spaCy counts as red where it tags "read" VBD or VBN. kale's frontend counts by the vowel in the pronunciation it writes. Its tables were trained on the Wikipedia data's train split.
+spaCy counts as red where it tags "read" as past tense or past participle (VBD or VBN). The other tools count by the vowel in the pronunciation they write. misaki uses spaCy's small tagger, and also says red for a present verb after I, you, we, they or a plural (VBP). eSpeak NG has a rule: red after a form of have, be or get, otherwise reed. g2p_en uses the tagger of [NLTK](https://www.nltk.org/) (3.8.1 here), and its table says reed for the past tense and red for everything else, so "He read it yesterday" comes out as "reed". kale's tables were trained on the Wikipedia data's train split.
 
 The speed is `redreed --spans` on the 125 Wikipedia sentences repeated 400 times: 50,000 sentences in 0.18 seconds on one core of an AMD Ryzen 9 3950X.
 
