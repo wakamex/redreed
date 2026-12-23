@@ -1,9 +1,10 @@
 //! The gap test: a small language model is given the sentence with its "read" hidden, and past forms of other verbs
-//! ("wrote", "seen") or base forms ("write", "see") fit the gap better. Nothing is trained on "read".
+//! ("wrote", "seen") or base forms ("write", "see") fit the gap better.
 //!
 //! The model is [DistilRoBERTa](https://huggingface.co/distilbert/distilroberta-base) (Apache-2.0), a transformer of 6
-//! layers, from the file `tools/convert.py` writes: 4 bits a weight, in ggml's GGUF and Q4_0 formats. The weights are
-//! unpacked to 32-bit floating-point numbers as they are used.
+//! layers, [trained further](https://huggingface.co/wakamex/redreed-distilroberta-gguf) on this one question. Its file,
+//! which `tools/convert.py` writes, has 4 bits a weight, in ggml's GGUF and Q4_0 formats. The weights are unpacked to
+//! 32-bit floating-point numbers as they are used.
 
 use crate::{Found, Sense, find, respelled};
 use std::{collections::HashMap, fs, io, ops::Range, path::Path, sync::Arc, thread};

@@ -9,7 +9,7 @@ The agent red the file; please reed it reed-only.
 
 On 400 sentences from coding-agent sessions that no rule was written on, it says "read" rightly 90% of the time, against 80% for [misaki](https://github.com/hexgrad/misaki), the front end of the [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) TTS model, 79% for [spaCy](https://spacy.io/)'s medium English tagger and 78% for the homograph model inside [kale-tts-1-nano](https://huggingface.co/KaleComputer/kale-tts-1-nano), with no model, no weights and no dependencies. It takes about 4 microseconds a sentence on one desktop core.
 
-With `--model` it also asks a small language model, a file of 48 MB, and is right 94% of the time, as often as a general language model of 499 MB. A sentence then takes about 20 milliseconds on one core.
+With `--model` it also asks a small language model trained for this word, a file of 48 MB. On 6,573 newer sentences, all with a clear answer, it is then right 99.1% of the time, against 95.7% from grammar alone. A sentence then takes about 20 milliseconds on one core.
 
 ## How it decides
 
@@ -25,18 +25,18 @@ The word lists are mostly English's closed classes: pronouns, determiners, auxil
 
 ## With a language model
 
-`redreed --model FILE` asks a language model about each "read" too. The model is [DistilRoBERTa](https://huggingface.co/distilbert/distilroberta-base), which learned English by filling gaps in text and has no training for this word. The "read" is hidden, and the model says how well the forms of 53 other verbs fit the gap: past forms such as "wrote" speak for red, base forms such as "write" for reed. Where one side is more than 2.7 times as likely as the other, the model's answer counts. Elsewhere the five questions decide.
+`redreed --model FILE` asks a language model about each "read" too. The model is [DistilRoBERTa](https://huggingface.co/distilbert/distilroberta-base), which learned English by filling gaps in text, trained further on this one question. The "read" is hidden, and the model says how well the forms of 53 other verbs fit the gap: past forms such as "wrote" speak for red, base forms such as "write" for reed. Where one side is more than 2.7 times as likely as the other, the model's answer counts. Elsewhere the five questions decide.
 
-The file is on [Hugging Face](https://huggingface.co/wakamex/redreed-distilroberta-gguf):
+The file is on [Hugging Face](https://huggingface.co/wakamex/redreed-distilroberta-gguf), with a list of the public text it was trained on:
 
 ```
-curl -LO https://huggingface.co/wakamex/redreed-distilroberta-gguf/resolve/main/distilroberta-base-Q4_0.gguf
-echo "No page read so far." | redreed --model distilroberta-base-Q4_0.gguf
+curl -LO https://huggingface.co/wakamex/redreed-distilroberta-gguf/resolve/main/redreed-distilroberta-Q4_0.gguf
+echo "A book read in childhood stays with you." | redreed --model redreed-distilroberta-Q4_0.gguf
 ```
 
-This prints "No page red so far.", where the five questions alone say "reed".
+This prints "A book red in childhood stays with you.", where the five questions alone say "reed".
 
-`uv run tools/convert.py distilroberta-base-Q4_0.gguf`, with [uv](https://docs.astral.sh/uv/), makes the same file from the original model. It rounds the weights to 4 bits, in the formats of [ggml](https://github.com/ggml-org/ggml) (GGUF and Q4_0).
+`uv run tools/convert.py redreed-distilroberta-Q4_0.gguf`, with [uv](https://docs.astral.sh/uv/), makes the same file from the trained weights on that page. It rounds them to 4 bits, in the formats of [ggml](https://github.com/ggml-org/ggml) (GGUF and Q4_0).
 
 redreed runs the model with code of its own, [src/model.rs](src/model.rs), so it still has no dependencies. Measured on an AMD Ryzen 5 3600XT, a desktop processor from 2020:
 
@@ -56,7 +56,8 @@ A tool is right when it gives the first "read" of a sentence the sense its label
 | Tool | Agent replies, all 400 | Agent replies, the 385 the sentence settles | Swapped verbs, 7,751 |
 | --- | --- | --- | --- |
 | redreed | 360 (90.0%) | 354 (91.9%) | 6,564 (84.7%) |
-| redreed with its language model | 376 (94.0%) | 367 (95.3%) | 7,046 (90.9%) |
+| redreed with its language model | 368 (92.0%) | 363 (94.3%) | 7,084 (91.4%) |
+| redreed with the same model before its training for "read" | 376 (94.0%) | 367 (95.3%) | 7,046 (90.9%) |
 | redreed's first version | 331 (82.8%) | 325 (84.4%) | 6,034 (77.8%) |
 | RoBERTa base, a general language model, asked which verbs fit in place of "read" | 377 (94.2%) | 367 (95.3%) | 7,126 (91.9%) |
 | Neural classifier, RoBERTa base, trained on the sentences the rules were written on | 371 (92.8%) | 363 (94.3%) | 7,161 (92.4%) |
@@ -73,12 +74,21 @@ A tool is right when it gives the first "read" of a sentence the sense its label
 | Always "reed" | 227 (56.8%) | 218 (56.6%) | 3,801 (49.0%) |
 | [g2p_en](https://github.com/Kyubyong/g2p) 2.1.0 | 171 (42.8%) | 164 (42.6%) | 3,589 (46.3%) |
 
+The language model's training was tested on newer agent replies: 6,573 sentences from 878 sessions of two coding agents, which no rule, training or choice had used. Each has a clear answer, because those that could go either way are left out:
+
+| Tool | Claude Code, 2,182 | Codex, 4,391 | Both, 6,573 |
+| --- | --- | --- | --- |
+| redreed | 2,082 (95.4%) | 4,211 (95.9%) | 6,293 (95.7%) |
+| redreed with its language model | 2,141 (98.1%) | 4,373 (99.6%) | 6,514 (99.1%) |
+| redreed with the same model before its training for "read" | 2,127 (97.5%) | 4,331 (98.6%) | 6,458 (98.3%) |
+
 Two public sets are in this repository. The rules were written with both in view, so redreed's scores on them guard against mistakes in later changes and do not estimate its accuracy on new text:
 
 | Tool | [Wikipedia Homograph Data](https://github.com/google-research-datasets/WikipediaHomographData), its 125 "read" sentences, labelled by people | Everyday agent sentences, 13, written for this |
 | --- | --- | --- |
 | redreed | 118 | 13 |
-| redreed with its language model | 117 | 13 |
+| redreed with its language model | 120 | 13 |
+| redreed with the same model before its training for "read" | 117 | 13 |
 | redreed's first version | 113 | 12 |
 | misaki 0.9.4 | 108 | 11 |
 | spaCy en_core_web_md 3.8.0 | 105 | 11 |
@@ -97,10 +107,14 @@ The rules were written on about 2,600 other sentences with "read" from agent rep
 
 Two additions made later leave the 400 answers as they were. Each was tested once, on text it was not written on:
 
-- Phrases such as "had better", "read as many as you can", "the more you read" and "Anna's read this" come from half of 1,200 everyday sentences from [Tatoeba](https://tatoeba.org/), labelled by the tense of their German and French translations. On the other 602 redreed gets 546 right (90.7%), three more than before, and misaki 466 (77.4%).
+- Phrases such as "had better", "read as many as you can", "the more you read" and "Anna's read this" come from half of 1,200 everyday sentences from [Tatoeba](https://tatoeba.org/), labelled by the tense of their German and French translations. On the other 602 redreed gets 546 right (90.7%), three more than before, 575 (95.5%) with its language model, and misaki 466 (77.4%).
 - The sentence before, used after they or a plural, was tested on 299,702 swapped verbs from 51,638 Wikipedia articles. It corrects 2,140 answers and spoils 462. On the 7,751 from agent sessions it corrects 14 and spoils 8, because agents change tense from one sentence to the next.
 
-On the agent replies the language model corrects 24 of the rules' answers and spoils 8, a gain of 4.0 points (95% range 1.1 to 8.9), and on the swapped verbs it gains 6.2 (5.2 to 7.2). The model, among several of 12 to 499 MB, and the cut-off of 2.7 were both chosen on those same 400 replies, so its score on them may be slightly high. The cut-off matters little: anywhere from 1.6 to 7.4 it gets 374 to 376 right.
+The language model corrects 245 of the rules' answers on the newer replies and spoils 24, a gain of 3.4 points (95% range 2.1 to 4.8). On the 400 replies it gains 2.0 (0.0 to 4.7) and on the swapped verbs 6.7 (5.7 to 7.7). The cut-off of 2.7 was chosen on the 400 before the training and matters little: anywhere from 1.6 to 7.4 it gets 98.7% to 99.1% of the newer replies right.
+
+Its training alone is worth 0.9 points on the newer replies (0.4 to 1.2): 88 answers of the untrained model corrected and 32 spoiled. On the replies from Codex most of the corrected ones are the noun or a compound, such as "the current best read is" and "cache-read tokens". On the replies from Claude Code by themselves the gain could be chance, with 35 corrected and 21 spoiled (-0.3 to 1.5), and on the 400 older replies the training corrects 6 and spoils 14. The version tested was picked among several on 4,917 other agent replies.
+
+Claude Opus 5.6 labelled the newer replies wherever the rules or one of six language models, trained and untrained, gave another answer than the rest, without seeing which said what. Everywhere else the common answer counts as right. Among 300 of those drawn at random, 294 had a clear answer, and it was the common one each time. Under 1% of each test set also stands in the training text, as stock phrases such as "Let me read the results."
 
 spaCy counts as red where it tags "read" as past tense or past participle (VBD or VBN). The other tools count by the vowel in the pronunciation they write. misaki uses spaCy's small tagger, and also says red for a present verb after I, you, we, they or a plural (VBP). eSpeak NG has a rule: red after a form of have, be or get, otherwise reed. g2p_en uses the tagger of [NLTK](https://www.nltk.org/) (3.8.1 here), and its table says reed for the past tense and red for everything else, so "He read it yesterday" comes out as "reed". kale's tables were trained on the Wikipedia data's train split.
 
@@ -134,7 +148,7 @@ Respelled text suits a TTS model that reads letters, such as [Pocket TTS](https:
 ## Limits
 
 - It decides "read" alone, in English; other homographs ("lead", "live", "record") are left as written.
-- It is wrong on about one "read" in ten in agent replies, and with the language model on one in 17. Of the rules' mistakes with a clear answer, the largest group is a participle right after a singular noun, "no page read so far", which looks like the noun in "a page read". Others are headings and table cells, and sentences whose tense only the context shows, such as "I read the report", which is correct English in both tenses.
+- On the 400 agent replies it is wrong on one "read" in ten, and with the language model on one in 12. On the newer replies, where the answer is always clear, it is wrong on one in 23, and with the language model on one in 111. Of the rules' mistakes with a clear answer, the largest group is a participle right after a singular noun, "no page read so far", which looks like the noun in "a page read". Others are headings and table cells, and sentences whose tense only the context shows, such as "I read the report", which is correct English in both tenses.
 - A sentence is judged from its own words, and after they or a plural also from the sentence before. After I, you and we the sentence before does not count, because in agent replies it misleads more often than it helps.
 
 ## Development
@@ -150,4 +164,4 @@ The tests score the public sets and fail when a score falls below its floor (90%
 
 ## License
 
-redreed is under the MIT license in [LICENSE](LICENSE). The language model's file is not part of it; DistilRoBERTa is under the Apache License 2.0. `tests/data/wikipedia-read.tsv` holds the "read" sentences of Google Research's Wikipedia Homograph Data, under the Apache License 2.0 in [tests/data/WIKIPEDIA-HOMOGRAPH-LICENSE](tests/data/WIKIPEDIA-HOMOGRAPH-LICENSE), reformatted to one tab-separated line each.
+redreed is under the MIT license in [LICENSE](LICENSE). The language model's file is not part of it. It is under the Apache License 2.0, as DistilRoBERTa is, and [its page](https://huggingface.co/wakamex/redreed-distilroberta-gguf) credits the text it was trained on. `tests/data/wikipedia-read.tsv` holds the "read" sentences of Google Research's Wikipedia Homograph Data, under the Apache License 2.0 in [tests/data/WIKIPEDIA-HOMOGRAPH-LICENSE](tests/data/WIKIPEDIA-HOMOGRAPH-LICENSE), reformatted to one tab-separated line each.

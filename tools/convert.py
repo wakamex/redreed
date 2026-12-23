@@ -2,10 +2,11 @@
 # requires-python = ">=3.12"
 # dependencies = ["gguf", "huggingface-hub", "numpy", "safetensors"]
 # ///
-"""Writes DistilRoBERTa as the 48 MB file that `redreed --model` loads: uv run tools/convert.py OUT.gguf
+"""Writes the 48 MB file that `redreed --model` loads: uv run tools/convert.py redreed-distilroberta-Q4_0.gguf
 
 The tables of weights are rounded to 4 bits in ggml's Q4_0 format, the rest is kept as 32-bit numbers, and the file is in
-ggml's GGUF format with the tensor names llama.cpp gives a BERT model. The model is distilroberta-base, Apache-2.0.
+ggml's GGUF format with the tensor names llama.cpp gives a BERT model. The model is distilroberta-base, trained further
+to tell "read" said "red" from "reed", Apache-2.0.
 """
 import json
 import sys
@@ -16,7 +17,7 @@ import numpy as np
 from huggingface_hub import snapshot_download
 from safetensors.numpy import load_file
 
-MODEL, REVISION = "distilbert/distilroberta-base", "fb53ab8802853c8e4fbdbcd0529f21fc6f459b2b"
+MODEL, REVISION = "wakamex/redreed-distilroberta-gguf", "517725c03b4315a81c58a22e64ad7f5473d33f76"
 OUTER = {
     "roberta.embeddings.word_embeddings": "token_embd",
     "roberta.embeddings.position_embeddings": "position_embd",
@@ -50,9 +51,9 @@ def main(out: str):
     names["cls.output.bias"] = "lm_head.bias"
 
     file = gguf.GGUFWriter(out, "bert")
-    file.add_name("DistilRoBERTa base")
+    file.add_name("DistilRoBERTa base, trained further for redreed")
     file.add_license("apache-2.0")
-    file.add_source_url(f"https://huggingface.co/{MODEL}/tree/{REVISION}")
+    file.add_source_url(f"https://huggingface.co/{MODEL}")
     file.add_file_type(gguf.LlamaFileType.MOSTLY_Q4_0)
     file.add_block_count(config["num_hidden_layers"])
     file.add_head_count(config["num_attention_heads"])
