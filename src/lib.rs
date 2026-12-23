@@ -11,9 +11,13 @@
 //!    they or a plural, the sentence before does.
 //!
 //! Only closed word classes are listed (pronouns, determiners, auxiliaries, prepositions, conjunctions, common
-//! adverbs, irregular verbs). [`respell`] writes "read" as "red" or "reed" for a speech model.
+//! adverbs, irregular verbs). [`respell`] writes "read" as "red" or "reed" for a speech model. [`Model`] does the
+//! same with a small language model beside the rules, which it takes from a file.
 
 mod ffi;
+mod model;
+
+pub use model::Model;
 
 use std::{collections::HashMap, ops::Range, sync::LazyLock};
 
@@ -909,6 +913,26 @@ fn is_read(low: &str) -> bool {
 /// whole ("read-only", "re-read"), so "read" is always the first or last four bytes; inside an identifier
 /// (cache_read_tokens) only the "read" is given.
 pub fn senses(text: &str) -> Vec<(usize, usize, Sense)> {
+    find(text).1.into_iter().map(Found::told).collect()
+}
+
+/// A "read" in a text, or a compound that holds it, and what the rules say.
+struct Found {
+    span: Range<usize>,
+    sense: Sense,
+    /// Its sentence in the text with straight apostrophes, and where its four letters start there.
+    sentence: Range<usize>,
+    at: usize,
+}
+
+impl Found {
+    fn told(self) -> (usize, usize, Sense) {
+        (self.span.start, self.span.end, self.sense)
+    }
+}
+
+/// The text with straight apostrophes, and each "read" in it.
+fn find(text: &str) -> (String, Vec<Found>) {
     // Curly apostrophes as straight ones, which are two bytes shorter; `place` is where a byte was.
     let plain = text.replace('’', "'");
     let curly = text.match_indices('’').enumerate();
@@ -927,28 +951,40 @@ pub fn senses(text: &str) -> Vec<(usize, usize, Sense)> {
         toks.extend(spans);
         let words = toks.iter().map(|at| (&plain[at.clone()], &low[at.clone()]));
         let sentence = Sentence::new(words, (&plain[before.clone()], &low[before]));
+        let bare = toks.first().map_or(start, |t| t.start)..toks.last().map_or(end, |t| t.end);
         for (i, at) in toks.into_iter().enumerate() {
             let word = &low[at.clone()];
             if !is_read(word) {
                 continue;
             }
+            let letters = match word {
+                w if w.starts_with("read") => at.start,
+                w if w.ends_with("read") => at.end - 4,
+                w => at.start + w.find("read").unwrap_or(0),
+            };
             let whole = word.starts_with("read") || word.ends_with("read");
-            let inside = word
-                .find("read")
-                .map_or(0..0, |r| at.start + r..at.start + r + 4);
-            let Range { start, end } = if whole { at } else { inside };
-            out.push((place(start), place(end), sentence.sense(i)));
+            let Range { start, end } = if whole { at } else { letters..letters + 4 };
+            out.push(Found {
+                span: place(start)..place(end),
+                sense: sentence.sense(i),
+                at: letters - bare.start,
+                sentence: bare.clone(),
+            });
         }
     }
-    out
+    (plain, out)
 }
 
 /// `text` with each "read" written as it is said, "red" or "reed" (in a compound too: "reed-only", "re-red"),
 /// its capitals kept, for a speech model that reads letters or works out sounds itself.
 pub fn respell(text: &str) -> String {
+    respelled(text, senses(text))
+}
+
+fn respelled(text: &str, senses: Vec<(usize, usize, Sense)>) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     let mut at = 0;
-    for (start, end, sense) in senses(text) {
+    for (start, end, sense) in senses {
         let word = &text[start..end];
         let lower = word.to_lowercase();
         let r = lower

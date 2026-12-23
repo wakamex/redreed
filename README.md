@@ -9,7 +9,7 @@ The agent red the file; please reed it reed-only.
 
 On 400 sentences from coding-agent sessions that no rule was written on, it says "read" rightly 90% of the time, against 80% for [misaki](https://github.com/hexgrad/misaki), the front end of the [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) TTS model, 79% for [spaCy](https://spacy.io/)'s medium English tagger and 78% for the homograph model inside [kale-tts-1-nano](https://huggingface.co/KaleComputer/kale-tts-1-nano), with no model, no weights and no dependencies. It takes about 4 microseconds a sentence on one desktop core.
 
-A general language model does better, 94% with no training for this word, but it is 499 MB and takes about 30,000 times as long.
+With `--model` it also asks a small language model, a file of 48 MB, and is right 94% of the time, as often as a general language model of 499 MB. A sentence then takes about 20 milliseconds on one core.
 
 ## How it decides
 
@@ -23,6 +23,24 @@ It asks five questions, in order:
 
 The word lists are mostly English's closed classes: pronouns, determiners, auxiliaries, prepositions, conjunctions, common adverbs and the irregular verbs' forms.
 
+## With a language model
+
+`redreed --model FILE` asks a language model about each "read" too. The model is [DistilRoBERTa](https://huggingface.co/distilbert/distilroberta-base), which learned English by filling gaps in text and has no training for this word. The "read" is hidden, and the model says how well the forms of 53 other verbs fit the gap: past forms such as "wrote" speak for red, base forms such as "write" for reed. Where one side is more than 2.7 times as likely as the other, the model's answer counts. Elsewhere the five questions decide.
+
+This makes the file, with [uv](https://docs.astral.sh/uv/). It downloads the model from Hugging Face and rounds its weights to 4 bits, in the formats of [ggml](https://github.com/ggml-org/ggml) (GGUF and Q4_0):
+
+```
+uv run tools/convert.py distilroberta-base-Q4_0.gguf
+```
+
+redreed runs the model with code of its own, [src/model.rs](src/model.rs), so it still has no dependencies. Measured on an AMD Ryzen 5 3600XT, a desktop processor from 2020:
+
+- Time: 24 ms for a sentence of the Wikipedia set below on one core (median; the slowest takes 35 ms). No text takes more than about 65 ms, because the model is given at most 32 pieces of words on each side of the gap. Several "read"s in a line are judged at the same time, so ten sentences in one line take 50 ms.
+- Start: 40 ms to load the file.
+- Memory: 57 MB, and 67 MB while it judges ten sentences at once.
+- Older processors: one without AVX2 takes about five times as long.
+- A busy computer: on a 16-core server with more programs running than it has cores, 31 ms for a sentence and 49 ms for ten in one line (medians).
+
 ## Benchmarks
 
 A tool is right when it gives the first "read" of a sentence the sense its label gives. Two held-out sets test sentences that were not looked at while the rules were written:
@@ -33,6 +51,7 @@ A tool is right when it gives the first "read" of a sentence the sense its label
 | Tool | Agent replies, all 400 | Agent replies, the 385 the sentence settles | Swapped verbs, 7,751 |
 | --- | --- | --- | --- |
 | redreed | 360 (90.0%) | 354 (91.9%) | 6,564 (84.7%) |
+| redreed with its language model | 376 (94.0%) | 367 (95.3%) | 7,046 (90.9%) |
 | redreed's first version | 331 (82.8%) | 325 (84.4%) | 6,034 (77.8%) |
 | RoBERTa base, a general language model, asked which verbs fit in place of "read" | 377 (94.2%) | 367 (95.3%) | 7,126 (91.9%) |
 | Neural classifier, RoBERTa base, trained on the sentences the rules were written on | 371 (92.8%) | 363 (94.3%) | 7,161 (92.4%) |
@@ -54,6 +73,7 @@ Two public sets are in this repository. The rules were written with both in view
 | Tool | [Wikipedia Homograph Data](https://github.com/google-research-datasets/WikipediaHomographData), its 125 "read" sentences, labelled by people | Everyday agent sentences, 13, written for this |
 | --- | --- | --- |
 | redreed | 118 | 13 |
+| redreed with its language model | 117 | 13 |
 | redreed's first version | 113 | 12 |
 | misaki 0.9.4 | 108 | 11 |
 | spaCy en_core_web_md 3.8.0 | 105 | 11 |
@@ -74,6 +94,8 @@ Two additions made later leave the 400 answers as they were. Each was tested onc
 
 - Phrases such as "had better", "read as many as you can", "the more you read" and "Anna's read this" come from half of 1,200 everyday sentences from [Tatoeba](https://tatoeba.org/), labelled by the tense of their German and French translations. On the other 602 redreed gets 546 right (90.7%), three more than before, and misaki 466 (77.4%).
 - The sentence before, used after they or a plural, was tested on 299,702 swapped verbs from 51,638 Wikipedia articles. It corrects 2,140 answers and spoils 462. On the 7,751 from agent sessions it corrects 14 and spoils 8, because agents change tense from one sentence to the next.
+
+On the agent replies the language model corrects 24 of the rules' answers and spoils 8, a gain of 4.0 points (95% range 1.1 to 8.9), and on the swapped verbs it gains 6.2 (5.2 to 7.2). The model, among several of 12 to 499 MB, and the cut-off of 2.7 were both chosen on those same 400 replies, so its score on them may be slightly high. The cut-off matters little: anywhere from 1.6 to 7.4 it gets 374 to 376 right.
 
 spaCy counts as red where it tags "read" as past tense or past participle (VBD or VBN). The other tools count by the vowel in the pronunciation they write. misaki uses spaCy's small tagger, and also says red for a present verb after I, you, we, they or a plural (VBP). eSpeak NG has a rule: red after a form of have, be or get, otherwise reed. g2p_en uses the tagger of [NLTK](https://www.nltk.org/) (3.8.1 here), and its table says reed for the past tense and red for everything else, so "He read it yesterday" comes out as "reed". kale's tables were trained on the Wikipedia data's train split.
 
@@ -98,7 +120,8 @@ It needs Rust 1.88 or later, and has no dependencies.
 ## Use
 
 - Command line: `redreed` respells each line of standard input; `redreed --senses` prints each line's readings, one "red" or "reed" per "read". `redreed --spans` prints each "read" as its byte offsets in the line and its reading (`4 8 red`), a line out for each line in, with a compound such as "read-only" as one span, for a program that respells the text itself, as [gear](https://github.com/wakamex/gear) does to keep track of where each spoken word came from.
-- Rust: `redreed::respell(text)`, or `redreed::senses(text)` for each "read"'s place in bytes and its [`Sense`](src/lib.rs).
+- Language model: `--model FILE` goes with each of these. Without the file, or with a damaged one, redreed says so and stops.
+- Rust: `redreed::respell(text)`, or `redreed::senses(text)` for each "read"'s place in bytes and its [`Sense`](src/lib.rs). `redreed::Model::load(file)?` has the same two functions.
 - C: link the static or shared library and call `char *redreed_respell(const char *text)`, then `redreed_free` on what it returns.
 
 Respelled text suits a TTS model that reads letters, such as [Pocket TTS](https://github.com/kyutai-labs/pocket-tts), and one that works out sounds itself, such as kale-tts-1-nano, which says "red" and "reed" as written.
@@ -106,7 +129,7 @@ Respelled text suits a TTS model that reads letters, such as [Pocket TTS](https:
 ## Limits
 
 - It decides "read" alone, in English; other homographs ("lead", "live", "record") are left as written.
-- It is wrong on about one "read" in ten in agent replies. Of the mistakes with a clear answer, the largest group is a participle right after a singular noun, "no page read so far", which looks like the noun in "a page read". Others are headings and table cells, and sentences whose tense only the context shows, such as "I read the report", which is correct English in both tenses.
+- It is wrong on about one "read" in ten in agent replies, and with the language model on one in 17. Of the rules' mistakes with a clear answer, the largest group is a participle right after a singular noun, "no page read so far", which looks like the noun in "a page read". Others are headings and table cells, and sentences whose tense only the context shows, such as "I read the report", which is correct English in both tenses.
 - A sentence is judged from its own words, and after they or a plural also from the sentence before. After I, you and we the sentence before does not count, because in agent replies it misleads more often than it helps.
 
 ## Development
@@ -118,6 +141,8 @@ cargo test --locked
 
 The tests score the public sets and fail when a score falls below its floor (90% on the Wikipedia sentences, 12 of 13 everyday sentences), or when any sentence of `tests/data/rules.tsv`, which has a short one for each thing the rules know, is wrong.
 
+`REDREED_MODEL=FILE cargo test --release --locked` also checks the language model's code against [PyTorch](https://pytorch.org/): for each of the 125 Wikipedia sentences, its score is within 0.03 of the one in `tests/data/wikipedia-scores.txt`, which PyTorch gave for the same rounded weights.
+
 ## License
 
-redreed is under the MIT license in [LICENSE](LICENSE). `tests/data/wikipedia-read.tsv` holds the "read" sentences of Google Research's Wikipedia Homograph Data, under the Apache License 2.0 in [tests/data/WIKIPEDIA-HOMOGRAPH-LICENSE](tests/data/WIKIPEDIA-HOMOGRAPH-LICENSE), reformatted to one tab-separated line each.
+redreed is under the MIT license in [LICENSE](LICENSE). The language model's file is not part of it; DistilRoBERTa is under the Apache License 2.0. `tests/data/wikipedia-read.tsv` holds the "read" sentences of Google Research's Wikipedia Homograph Data, under the Apache License 2.0 in [tests/data/WIKIPEDIA-HOMOGRAPH-LICENSE](tests/data/WIKIPEDIA-HOMOGRAPH-LICENSE), reformatted to one tab-separated line each.
