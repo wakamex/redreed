@@ -1,24 +1,15 @@
 //! The gap test: a small language model is given the sentence with its "read" hidden, and past forms of other verbs
-//! ("wrote", "seen") or base forms ("write", "see") fit the gap better.
+//! ("wrote", "seen") or base forms ("write", "see") fit the gap better. Other words are told apart in the same way:
+//! verbs fit in place of the "use" said "yooz", nouns in place of the other.
 //!
 //! The model is [DistilRoBERTa](https://huggingface.co/distilbert/distilroberta-base) (Apache-2.0), a transformer of 6
 //! layers, [trained further](https://huggingface.co/wakamex/redreed-distilroberta-gguf) on this one question. Its file,
 //! which `tools/convert.py` writes, has 4 bits a weight, in ggml's GGUF and Q4_0 formats. The weights are unpacked to
 //! 32-bit floating-point numbers as they are used.
 
-use crate::{Found, Sense, find, respelled};
+use crate::words::{HOMOGRAPHS, list, with_s};
+use crate::{Found, Sense, find, spelled, written};
 use std::{collections::HashMap, fs, io, ops::Range, path::Path, sync::Arc, thread};
-
-/// The past forms and base forms of 53 verbs. Those that are more than one piece to the model are left out.
-const PAST: &str = "wrote written heard saw seen knew known told taught sang sung spoke spoken sent took taken gave given \
-    chose chosen understood held brought bought sold built drew drawn kept wore worn checked published translated \
-    examined described interpreted learned received followed performed collected compared considered discussed \
-    explained identified observed recognized remembered rejected selected verified reviewed scanned copied edited \
-    opened loaded printed quoted cited studied";
-const BASE: &str = "write hear see know tell teach sing speak send take give choose understand hold bring buy sell build \
-    draw keep wear check publish translate examine describe interpret learn receive follow perform collect compare \
-    consider discuss explain identify observe recognize remember reject select verify review scan copy edit open load \
-    print quote cite study";
 
 /// The pieces of text that mark its start and its end, one the model does not know, and a gap.
 const START: usize = 0;
@@ -39,8 +30,8 @@ pub struct Model {
     vocabulary: HashMap<String, usize>,
     /// The pairs of pieces that are joined, "a b", by which comes first.
     merges: HashMap<String, usize>,
-    /// The past and the base forms as pieces, inside a sentence and at its start.
-    forms: [[Vec<usize>; 2]; 2],
+    /// For each word said in two ways, the pieces that fit in its place either way, inside a sentence and at its start.
+    fits: HashMap<&'static str, [[Vec<usize>; 2]; 2]>,
     words: Table<WIDTH>,
     places: Table<WIDTH>,
     norm: Norm,
@@ -62,14 +53,25 @@ impl Model {
         };
         let vocabulary = numbered("tokenizer.ggml.tokens");
         let merges = numbered("tokenizer.ggml.merges");
-        let known = |forms: &str, piece: fn(&str) -> String| {
-            let ids = forms.split_whitespace().map(piece);
-            ids.filter_map(|p| vocabulary.get(&p).copied()).collect()
+        // The words of the lists that are one piece to the model.
+        let known = |lists: &str, s_form: bool, piece: fn(&str) -> String| {
+            let words = lists.split('+').flat_map(|name| list(name).split(' '));
+            let words = words.map(|w| if s_form { with_s(w) } else { w.into() });
+            words
+                .filter_map(|w| vocabulary.get(&piece(&w)).copied())
+                .collect()
         };
         let inside = |w: &str| format!("Ġ{w}");
         let first = |w: &str| w[..1].to_uppercase() + &w[1..];
+        let fits = HOMOGRAPHS.iter().map(|(word, h)| {
+            let s_form = word.ends_with('s');
+            let either = h
+                .fits
+                .map(|lists| [inside, first].map(|p| known(lists, s_form, p)));
+            (*word, either)
+        });
         Ok(Model {
-            forms: [inside, first].map(|piece| [known(PAST, piece), known(BASE, piece)]),
+            fits: fits.collect(),
             words: file.table("token_embd.weight", vocabulary.len())?,
             places: file.table("position_embd.weight", 514)?,
             norm: file.norm("token_embd_norm")?,
@@ -83,9 +85,9 @@ impl Model {
         })
     }
 
-    /// [`crate::senses`], with the model's answer where it is sure.
-    pub fn senses(&self, text: &str) -> Vec<(usize, usize, Sense)> {
-        let (plain, mut found) = find(text);
+    /// [`crate::spellings`], with the model's answer where it is sure, and with the other words it is sure of.
+    pub fn spellings(&self, text: &str) -> Vec<(Range<usize>, String)> {
+        let (plain, mut found) = find(text, true);
         let cores = thread::available_parallelism().map_or(1, usize::from);
         let share = found.len().div_ceil(cores).max(1);
         thread::scope(|s| {
@@ -93,26 +95,42 @@ impl Model {
                 s.spawn(|| some.iter_mut().for_each(|f| self.judge(&plain, f)));
             }
         });
-        found.into_iter().map(Found::told).collect()
+        spelled(text, found)
     }
 
-    /// [`crate::respell`], with the model's answer where it is sure.
+    /// `text` with its [`Model::spellings`].
     pub fn respell(&self, text: &str) -> String {
-        respelled(text, self.senses(text))
+        written(text, self.spellings(text))
     }
 
     fn judge(&self, plain: &str, found: &mut Found) {
-        let score = self.score(&plain[found.sentence.clone()], found.at);
+        let score = self.score(&plain[found.sentence.clone()], found.at.clone());
         if score.abs() > 1.0 {
-            found.sense = if score > 0.0 { Sense::Red } else { Sense::Reed };
+            found.sense = Some(if score > 0.0 { Sense::Red } else { Sense::Reed });
         }
     }
 
-    /// How much better past forms of other verbs fit in place of the "read" at byte `at` of `sentence` than base
-    /// forms: the logarithm of the odds, above 0 for red. Beyond 1 either way, the model is sure.
-    pub fn score(&self, sentence: &str, at: usize) -> f32 {
-        let before = self.pieces(sentence[..at].trim_end());
-        let after = self.pieces(&sentence[at + 4..]);
+    /// How much better what fits the first way of saying the word at `at` of `sentence` fits in its place than what
+    /// fits the second: for "read", past forms of other verbs than base forms. It is the logarithm of the odds, above
+    /// 0 for the first ("red"); beyond 1 either way, it is sure. 0 for a word that is not said in two ways.
+    pub fn score(&self, sentence: &str, at: Range<usize>) -> f32 {
+        let low = sentence.to_ascii_lowercase();
+        let (before, word, after) = (&low[..at.start], &low[at.clone()], &low[at.end..]);
+        let Some(fits) = self.fits.get(word) else {
+            return 0.0;
+        };
+        // Joined to itself, as in "close-to-close", it is the noun. The model would go by the other one.
+        let joined =
+            before.ends_with(&format!("{word}-to-")) || after.starts_with(&format!("-to-{word}"));
+        let noun = HOMOGRAPHS[word]
+            .fits
+            .iter()
+            .position(|f| f.contains("noun"));
+        if let (true, Some(n)) = (joined, noun) {
+            return [f32::INFINITY, f32::NEG_INFINITY][n];
+        }
+        let before = self.pieces(sentence[..at.start].trim_end());
+        let after = self.pieces(&sentence[at.end..]);
         let mut ids = vec![START];
         ids.extend(&before[before.len().saturating_sub(REACH)..]);
         let gap = ids.len();
@@ -121,12 +139,12 @@ impl Model {
         ids.push(END);
 
         let held = self.held(&ids, gap);
-        let fit = |forms: &Vec<usize>| {
+        let [one, other] = fits.each_ref().map(|places| {
             let odds = |&id: &usize| dot(&self.words.row(id), &held) + self.head_bias[id];
-            forms.iter().map(odds).map(f32::exp).sum::<f32>().ln()
-        };
-        let [past, base] = &self.forms[(at == 0) as usize];
-        fit(past) - fit(base)
+            let words = &places[(at.start == 0) as usize];
+            words.iter().map(odds).map(f32::exp).sum::<f32>().ln()
+        });
+        one - other
     }
 
     /// What the model holds at the gap once it has seen all the pieces.

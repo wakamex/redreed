@@ -78,7 +78,10 @@ fn respells_keeping_case_and_compounds() {
         redreed::respell("Read the logs. I have re-read them."),
         "Reed the logs. I have re-red them."
     );
-    assert_eq!(redreed::respell("READ ME"), "REED ME");
+    assert_eq!(
+        redreed::respell("READ ME. I misread it, so I reread it; please don't misread it."),
+        "Reed ME. I mis-red it, so I re-red it; please don't misreed it."
+    );
     assert_eq!(
         redreed::respell("Thread readers are unread."),
         "Thread readers are unread."
@@ -86,15 +89,22 @@ fn respells_keeping_case_and_compounds() {
 }
 
 #[test]
-fn spans_start_or_end_with_read() {
+fn places_are_those_of_the_word_alone() {
     let text =
         "Set cache_read_tokens, re-read read.csv and the file's read-only copy; Read's here.";
     let found = senses(text);
     assert_eq!(found.len(), 5);
     for (start, end, _) in found {
-        let span = text[start..end].to_lowercase();
-        assert!(span.starts_with("read") || span.ends_with("read"), "{span}");
+        assert_eq!(text[start..end].to_lowercase(), "read");
     }
+    let spellings = redreed::spellings("Proofread it read-only.");
+    assert_eq!(
+        spellings,
+        [
+            (0..9, "Proofreed".to_string()),
+            (13..17, "reed".to_string())
+        ]
+    );
 }
 
 #[test]
@@ -105,7 +115,7 @@ fn places_hold_beside_longer_letters() {
     );
     assert_eq!(
         redreed::respell("é_read and x_read_éread"),
-        "é_reed and x_read_éreed"
+        "é_reed and x_reed_éread"
     );
 }
 

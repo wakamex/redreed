@@ -12,14 +12,17 @@
 //!
 //! Only closed word classes are listed (pronouns, determiners, auxiliaries, prepositions, conjunctions, common
 //! adverbs, irregular verbs). [`respell`] writes "read" as "red" or "reed" for a speech model. [`Model`] does the
-//! same with a small language model beside the rules, which it takes from a file.
+//! same with a small language model beside the rules, which it takes from a file, and respells other words that are
+//! said in two ways too: "close" as "cloze" or "clohss".
 
 mod ffi;
 mod model;
+mod words;
 
 pub use model::Model;
 
-use std::{collections::HashMap, ops::Range, sync::LazyLock};
+use std::{cell::LazyCell, collections::HashMap, ops::Range, sync::LazyLock};
+use words::{HOMOGRAPHS, Homograph};
 
 /// How a "read" is said.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -902,37 +905,28 @@ pub fn sense_at(toks: &[String], i: usize) -> Sense {
     Sentence::new(words, ("", "")).sense(i)
 }
 
-/// Whether a token in lower case is a "read" this crate decides: read itself, or a compound holding it.
-fn is_read(low: &str) -> bool {
-    low.split(|c: char| !c.is_alphanumeric())
-        .any(|part| part == "read")
-}
-
-/// Each "read" in `text`: its place in bytes and how it is said, judged from its own sentence and, for "they read
-/// it" and "the visitors read it" with no other sign of the tense, from the one before. A compound is given
-/// whole ("read-only", "re-read"), so "read" is always the first or last four bytes; inside an identifier
-/// (cache_read_tokens) only the "read" is given.
+/// Each "read" in `text`, "misread", "reread" and "proofread" too: its place in bytes and how it is said, judged from
+/// its own sentence and, for "they read it" and "the visitors read it" with no other sign of the tense, from the one
+/// before. In a compound ("read-only", "re-read", cache_read_tokens) the place is that of the word alone.
 pub fn senses(text: &str) -> Vec<(usize, usize, Sense)> {
-    find(text).1.into_iter().map(Found::told).collect()
+    let told = |f: Found| Some((f.span.start, f.span.end, f.sense?));
+    find(text, false).1.into_iter().filter_map(told).collect()
 }
 
-/// A "read" in a text, or a compound that holds it, and what the rules say.
+/// A word said in two ways, found in a text.
 struct Found {
+    /// Its place in the text.
     span: Range<usize>,
-    sense: Sense,
-    /// Its sentence in the text with straight apostrophes, and where its four letters start there.
+    /// Its sentence in the text with straight apostrophes, and its place there.
     sentence: Range<usize>,
-    at: usize,
+    at: Range<usize>,
+    word: &'static Homograph,
+    /// Which of the two it is: at first what the rules say, and none for a word they do not know.
+    sense: Option<Sense>,
 }
 
-impl Found {
-    fn told(self) -> (usize, usize, Sense) {
-        (self.span.start, self.span.end, self.sense)
-    }
-}
-
-/// The text with straight apostrophes, and each "read" in it.
-fn find(text: &str) -> (String, Vec<Found>) {
+/// The text with straight apostrophes, and each "read" in it, or each word in [`HOMOGRAPHS`] for `all`.
+fn find(text: &str, all: bool) -> (String, Vec<Found>) {
     // Curly apostrophes as straight ones, which are two bytes shorter; `place` is where a byte was.
     let plain = text.replace('’', "'");
     let curly = text.match_indices('’').enumerate();
@@ -943,80 +937,89 @@ fn find(text: &str) -> (String, Vec<Found>) {
     let mut last = 0..0;
     for Range { start, end } in sentences(&low) {
         let before = std::mem::replace(&mut last, start..end);
-        if !low[start..end].contains("read") {
+        let known = |at: Range<usize>| {
+            let at = start + at.start..start + at.end;
+            let word = HOMOGRAPHS.get(&low[at.clone()])?;
+            let read = word.fits[0] == "past"; // (one the rules know)
+            // Left as written before an 's, where a speech model may not know the new spelling.
+            let owns = low[at.end..].starts_with("'s");
+            (read || all && !owns).then_some((at, read, word))
+        };
+        let found: Vec<_> = runs(&low[start..end]).filter_map(known).collect();
+        if found.is_empty() {
             continue;
         }
         let spans = spans(&low[start..end]).map(|at| start + at.start..start + at.end);
-        let mut toks = Vec::with_capacity((end - start) / 4);
-        toks.extend(spans);
-        let words = toks.iter().map(|at| (&plain[at.clone()], &low[at.clone()]));
-        let sentence = Sentence::new(words, (&plain[before.clone()], &low[before]));
+        let toks: Vec<Range<usize>> = spans.collect();
         let bare = toks.first().map_or(start, |t| t.start)..toks.last().map_or(end, |t| t.end);
-        for (i, at) in toks.into_iter().enumerate() {
-            let word = &low[at.clone()];
-            if !is_read(word) {
-                continue;
-            }
-            let letters = match word {
-                w if w.starts_with("read") => at.start,
-                w if w.ends_with("read") => at.end - 4,
-                w => at.start + w.find("read").unwrap_or(0),
-            };
-            let whole = word.starts_with("read") || word.ends_with("read");
-            let Range { start, end } = if whole { at } else { letters..letters + 4 };
+        // The rules judge "misread" as they do "read".
+        let words = toks.iter().map(|at| match &low[at.clone()] {
+            "misread" | "reread" | "proofread" => at.end - 4..at.end,
+            _ => at.clone(),
+        });
+        let words = words.map(|at| (&plain[at.clone()], &low[at]));
+        let sentence =
+            LazyCell::new(|| Sentence::new(words, (&plain[before.clone()], &low[before.clone()])));
+        for (at, read, word) in found {
+            let i = toks.partition_point(|t| t.end < at.end);
             out.push(Found {
-                span: place(start)..place(end),
-                sense: sentence.sense(i),
-                at: letters - bare.start,
+                span: place(at.start)..place(at.end),
+                at: at.start - bare.start..at.end - bare.start,
                 sentence: bare.clone(),
+                word,
+                sense: read.then(|| sentence.sense(i)),
             });
         }
     }
     (plain, out)
 }
 
-/// `text` with each "read" written as it is said, "red" or "reed" (in a compound too: "reed-only", "re-red"),
-/// its capitals kept, for a speech model that reads letters or works out sounds itself.
-pub fn respell(text: &str) -> String {
-    respelled(text, senses(text))
+/// Each run of letters and digits in `text`.
+fn runs(text: &str) -> impl Iterator<Item = Range<usize>> {
+    let other = |c: char| !c.is_alphanumeric();
+    let mut at = 0;
+    text.split_inclusive(other).map(move |run| {
+        let start = at;
+        at += run.len();
+        start..start + run.trim_end_matches(other).len()
+    })
 }
 
-fn respelled(text: &str, senses: Vec<(usize, usize, Sense)>) -> String {
+/// Each word of `text` that is respelled: its place in bytes, and how it is written, "red" or "reed" for "read" (in a
+/// compound the word alone: "read-only" is "reed" and "-only"), with a capital where it had one.
+pub fn spellings(text: &str) -> Vec<(Range<usize>, String)> {
+    spelled(text, find(text, false).1)
+}
+
+fn spelled(text: &str, found: Vec<Found>) -> Vec<(Range<usize>, String)> {
+    let one = |f: Found| {
+        let said = f.word.said[f.sense? as usize];
+        let capital = text[f.span.clone()].starts_with(char::is_uppercase);
+        // (not all in capitals, which a speech model may spell out: "YOOZ")
+        let first = &said[..1];
+        let first = if capital {
+            first.to_uppercase()
+        } else {
+            first.into()
+        };
+        Some((f.span, first + &said[1..]))
+    };
+    found.into_iter().filter_map(one).collect()
+}
+
+/// `text` with each "read" written as it is said, "red" or "reed" (in a compound too: "reed-only", "re-red"), for a
+/// speech model that reads letters or works out sounds itself.
+pub fn respell(text: &str) -> String {
+    written(text, spellings(text))
+}
+
+fn written(text: &str, spellings: Vec<(Range<usize>, String)>) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     let mut at = 0;
-    for (start, end, sense) in senses {
-        let word = &text[start..end];
-        let lower = word.to_lowercase();
-        let r = lower
-            .find("read")
-            .map(|r| {
-                if lower.starts_with("read") {
-                    0
-                } else {
-                    lower.rfind("read").unwrap_or(r)
-                }
-            })
-            .unwrap_or(0);
-        out.push_str(&text[at..start + r]);
-        let original = &word[r..r + 4];
-        let said = match sense {
-            Sense::Red => "red",
-            Sense::Reed => "reed",
-        };
-        let upper = original.chars().all(char::is_uppercase);
-        let capital = original.starts_with(char::is_uppercase);
-        out.push_str(&if upper {
-            said.to_uppercase()
-        } else if capital {
-            let mut c = said.chars();
-            c.next()
-                .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
-                .unwrap_or_default()
-        } else {
-            said.to_string()
-        });
-        at = start + r + 4;
+    for (span, said) in spellings {
+        out.push_str(&text[at..span.start]);
+        out.push_str(&said);
+        at = span.end;
     }
-    out.push_str(&text[at..]);
-    out
+    out + &text[at..]
 }
