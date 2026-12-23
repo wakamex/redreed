@@ -27,11 +27,16 @@ The word lists are mostly English's closed classes: pronouns, determiners, auxil
 
 `redreed --model FILE` asks a language model about each "read" too. The model is [DistilRoBERTa](https://huggingface.co/distilbert/distilroberta-base), which learned English by filling gaps in text and has no training for this word. The "read" is hidden, and the model says how well the forms of 53 other verbs fit the gap: past forms such as "wrote" speak for red, base forms such as "write" for reed. Where one side is more than 2.7 times as likely as the other, the model's answer counts. Elsewhere the five questions decide.
 
-This makes the file, with [uv](https://docs.astral.sh/uv/). It downloads the model from Hugging Face and rounds its weights to 4 bits, in the formats of [ggml](https://github.com/ggml-org/ggml) (GGUF and Q4_0):
+The file is on [Hugging Face](https://huggingface.co/wakamex/redreed-distilroberta-gguf):
 
 ```
-uv run tools/convert.py distilroberta-base-Q4_0.gguf
+curl -LO https://huggingface.co/wakamex/redreed-distilroberta-gguf/resolve/main/distilroberta-base-Q4_0.gguf
+echo "No page read so far." | redreed --model distilroberta-base-Q4_0.gguf
 ```
+
+This prints "No page red so far.", where the five questions alone say "reed".
+
+`uv run tools/convert.py distilroberta-base-Q4_0.gguf`, with [uv](https://docs.astral.sh/uv/), makes the same file from the original model. It rounds the weights to 4 bits, in the formats of [ggml](https://github.com/ggml-org/ggml) (GGUF and Q4_0).
 
 redreed runs the model with code of its own, [src/model.rs](src/model.rs), so it still has no dependencies. Measured on an AMD Ryzen 5 3600XT, a desktop processor from 2020:
 
